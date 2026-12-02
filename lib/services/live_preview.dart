@@ -26,6 +26,8 @@ class LivePreview {
   int _queued = 0;
   int _nextChunkId = 0;
   bool _speech = false;
+  bool _hasSpeech = false;
+  bool get hasSpeech => _hasSpeech;
   bool _active = true;
   bool get active => _active;
   bool failed = false;
@@ -49,6 +51,7 @@ class LivePreview {
       }
       final voiced = energy / 320 > 2500;
       _speech |= voiced;
+      _hasSpeech |= voiced;
       _silentFrames = voiced ? 0 : _silentFrames + 1;
       _frames++;
       _chunk.add(frame);

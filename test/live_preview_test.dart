@@ -236,4 +236,20 @@ void main() {
       expect(preview.failed, isTrue);
     },
   );
+
+  test('tracks hasSpeech as false when only silent audio arrives', () async {
+    var calls = 0;
+    final preview = LivePreview(
+      transcribe: (_, _, _, _) async {
+        calls++;
+        return 'unexpected';
+      },
+      deliver: (_, _) async {},
+    );
+    preview.add(audio(2000, 0));
+    await preview.finish();
+    expect(calls, 0);
+    expect(preview.failed, isFalse);
+    expect(preview.hasSpeech, isFalse);
+  });
 }

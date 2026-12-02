@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:ai_voice_dictator/services/audio_service.dart';
 import 'package:ai_voice_dictator/guardrails.dart';
@@ -53,6 +54,13 @@ class FakeAudio implements AudioService {
   final File file;
   @override
   Future<void> start({String? deviceId}) async {}
+  @override
+  Future<void> startLive(
+    void Function(Uint8List data) onData, {
+    String? deviceId,
+  }) async {
+    onData(Uint8List(1000 * 32));
+  }
   @override
   Future<RecordedAudioResult?> stop() async =>
       RecordedAudioResult(file: file, durationMs: 1000);
@@ -294,5 +302,34 @@ void main() {
     await expectLater(service.finish(), throwsStateError);
     expect(settings.events, isEmpty);
     expect(await file.exists(), false);
+  });
+
+  test('skips full recovery when live dictation had no speech', () async {
+    final dir = await Directory.systemTemp.createTemp('dictation_test');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/audio.wav');
+    await file.writeAsBytes(List.filled(9000, 0));
+    final settings = FakeSettings();
+    var fullTranscribeCalled = false;
+    final service = DictationService(
+      settings,
+      FakeAudio(file),
+      FakeDesktop(settings.events),
+      transcribe: (file, seconds, key, mode, target, model) async {
+        fullTranscribeCalled = true;
+        return 'Hello';
+      },
+    );
+    service.onLivePreview = (_) {};
+    await service.start();
+    await expectLater(
+      service.finish(),
+      throwsA(
+        isA<DictationException>().having((e) => e.code, 'code', 'audio_silent'),
+      ),
+    );
+    expect(fullTranscribeCalled, isFalse);
+    expect(settings.events, isEmpty);
+    expect(await file.exists(), isFalse);
   });
 }

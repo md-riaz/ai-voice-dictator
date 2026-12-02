@@ -192,6 +192,13 @@ class DictationService {
       await _checkPasswordField();
       _checkCancelled();
       DictationGuardrails.validateAudio(recording.file, recording.durationMs);
+      if (live != null && !live.failed && !live.hasSpeech) {
+        audit('live silent');
+        throw const DictationException(
+          'audio_silent',
+          'No speech detected. Speak louder or check your microphone.',
+        );
+      }
       final liveComplete =
           live != null && !live.failed && live.text.trim().isNotEmpty;
       audit(liveComplete ? 'live complete' : 'full recovery needed');
