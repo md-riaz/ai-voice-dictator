@@ -76,6 +76,7 @@ dev_dependencies:
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
   custom_lint: ^0.6.0
+  msix: ^3.18.0
   velora_lints:
     git:
       url: https://github.com/md-riaz/velora-flutter.git
@@ -95,6 +96,16 @@ flutter:
   assets:
     - assets/app_icon.png
     - assets/tray_icon.png
+
+msix_config:
+  display_name: AI Voice Dictator
+  publisher_display_name: Alpha Net
+  identity_name: AlphaNet.AIVoiceDictator
+  publisher: CN=92B22585-217F-4EF8-99FC-2E679A0B60B4
+  msix_version: 1.0.17.0
+  logo_path: assets/app_icon.png
+  capabilities: internetClient, microphone
+  store: true
 
   # To add assets to your application, add an assets section, like this:
   # assets:

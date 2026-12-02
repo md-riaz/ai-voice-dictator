@@ -68,6 +68,23 @@ jobs:
           & $compiler "/DAppVersion=$env:APP_VERSION" "/DSourceDir=$source" "/O$PWD\dist" '.github\windows-installer.iss'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Package Microsoft Store MSIX
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $msixVersion = ($env:APP_VERSION -replace '-.*$', '') + '.0'
+          New-Item -ItemType Directory -Force dist-store | Out-Null
+          dart run msix:create --store --build-windows=false --version="$msixVersion" --output-path="$PWD\dist-store" --output-name="AI-Voice-Dictator-v$env:APP_VERSION-Store"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Microsoft Store MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: microsoft-store-msix
+          path: dist-store/*.msix
+          if-no-files-found: error
+
       - name: Publish GitHub release
         shell: pwsh
         env:
