@@ -24,6 +24,8 @@ class FakeSettings implements SettingsStore {
   @override
   String model() => SettingsStore.defaultModel;
   @override
+  String? systemPrompt() => null;
+  @override
   bool typeText() => false;
   @override
   bool streamPreview() => false;
