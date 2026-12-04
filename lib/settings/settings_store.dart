@@ -7,6 +7,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+int _wordCount(String text) {
+  final trimmed = text.trim();
+  return trimmed.isEmpty ? 0 : trimmed.split(RegExp(r'\s+')).length;
+}
+
 class HistoryEntry {
   const HistoryEntry({
     this.id,
@@ -28,8 +33,7 @@ class HistoryEntry {
   final Duration? afterStop;
   final Duration? geminiRequest;
   final List<String> technicalDetails;
-  int get wordCount =>
-      text.trim().isEmpty ? 0 : text.trim().split(RegExp(r'\s+')).length;
+  int get wordCount => _wordCount(text);
 }
 
 class DayStat {
@@ -151,10 +155,10 @@ class SettingsStore {
       _database = await databaseFactoryFfi.openDatabase(
         path,
         options: OpenDatabaseOptions(
-          version: 5,
+          version: 6,
           onCreate: (db, version) async {
             await db.execute(
-              'CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL, duration_ms INTEGER NOT NULL, captured_us INTEGER, submitted_us INTEGER, after_stop_ms INTEGER, gemini_request_ms INTEGER, technical_details TEXT, mode TEXT)',
+              'CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL, duration_ms INTEGER NOT NULL, captured_us INTEGER, submitted_us INTEGER, after_stop_ms INTEGER, gemini_request_ms INTEGER, technical_details TEXT, mode TEXT, word_count INTEGER NOT NULL DEFAULT 0)',
             );
           },
           onUpgrade: (db, oldVersion, newVersion) async {
@@ -181,6 +185,34 @@ class SettingsStore {
               await db.execute(
                 'ALTER TABLE history ADD COLUMN technical_details TEXT',
               );
+            }
+            if (oldVersion < 6) {
+              await db.execute(
+                'ALTER TABLE history ADD COLUMN word_count INTEGER NOT NULL DEFAULT 0',
+              );
+              int? lastId;
+              while (true) {
+                final rows = await db.query(
+                  'history',
+                  columns: ['id', 'text'],
+                  where: lastId == null ? null : 'id > ?',
+                  whereArgs: lastId == null ? null : [lastId],
+                  orderBy: 'id',
+                  limit: 200,
+                );
+                if (rows.isEmpty) break;
+                final batch = db.batch();
+                for (final row in rows) {
+                  lastId = row['id'] as int;
+                  batch.update(
+                    'history',
+                    {'word_count': _wordCount(row['text'] as String)},
+                    where: 'id = ?',
+                    whereArgs: [lastId],
+                  );
+                }
+                await batch.commit(noResult: true);
+              }
             }
           },
         ),
@@ -261,17 +293,22 @@ class SettingsStore {
     if (![0, 30, 90, 365].contains(days)) {
       throw const FormatException('Invalid history retention.');
     }
-    await _prefs.setInt('history_retention_days', days);
+    final db = days > 0 ? _historyDatabase : null;
+    if (!await _prefs.setInt('history_retention_days', days)) {
+      throw StateError('History retention could not be saved.');
+    }
+    if (db != null) await _purgeHistory(db, days, DateTime.now());
   }
 
   String? systemPrompt() => _prefs.getString('system_prompt');
   Future<void> setSystemPrompt(String? value) async {
-    if (value == null || value.trim().isEmpty) {
+    final prompt = value?.trim() ?? '';
+    if (prompt.isEmpty) {
       await _prefs.remove('system_prompt');
-    } else if (value.length > 5000) {
+    } else if (prompt.length > 5000) {
       throw const FormatException('Prompt must be 5000 characters or fewer.');
     } else {
-      await _prefs.setString('system_prompt', value.trim());
+      await _prefs.setString('system_prompt', prompt);
     }
   }
 
@@ -405,6 +442,7 @@ class SettingsStore {
     return _historyDatabase.transaction((txn) async {
       final id = await txn.insert('history', {
         'text': text,
+        'word_count': _wordCount(text),
         'mode': mode,
         'created_at': now.millisecondsSinceEpoch,
         'duration_ms': duration.inMilliseconds,
@@ -418,16 +456,22 @@ class SettingsStore {
       });
       final days = historyRetention();
       if (days > 0) {
-        await txn.delete(
-          'history',
-          where: 'created_at < ?',
-          whereArgs: [
-            now.subtract(Duration(days: days)).millisecondsSinceEpoch,
-          ],
-        );
+        await _purgeHistory(txn, days, now);
       }
       return id;
     });
+  }
+
+  Future<void> _purgeHistory(
+    DatabaseExecutor db,
+    int days,
+    DateTime now,
+  ) async {
+    await db.delete(
+      'history',
+      where: 'created_at < ?',
+      whereArgs: [now.subtract(Duration(days: days)).millisecondsSinceEpoch],
+    );
   }
 
   Future<void> updateTechnicalDetails(int id, List<String> details) async {
@@ -439,7 +483,11 @@ class SettingsStore {
     );
   }
 
-  Future<void> clearHistory() async => _historyDatabase.delete('history');
+  Future<void> clearHistory() async {
+    final db = _historyDatabase;
+    await db.delete('history');
+    await db.execute('VACUUM');
+  }
 
   Future<List<HistoryEntry>> history() => historyPage();
 
@@ -452,22 +500,19 @@ class SettingsStore {
     }
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final startDate = today.subtract(Duration(days: daysCount - 1));
-    final startMs = startDate.millisecondsSinceEpoch;
-
-    final rows = await _historyDatabase.query(
-      'history',
-      columns: [
-        'created_at',
-        'duration_ms',
-        'text',
-        'captured_us',
-        'submitted_us',
-        'mode',
-      ],
-      orderBy: 'created_at ASC',
-    );
-
+    final rows = await _historyDatabase.rawQuery('''
+      SELECT date(created_at / 1000.0, 'unixepoch', 'localtime') AS day,
+             COUNT(*) AS sessions,
+             SUM(word_count) AS words,
+             SUM(duration_ms) AS duration_ms,
+             SUM(CASE WHEN mode = 'dictate' THEN word_count ELSE 0 END) AS dictation,
+             SUM(CASE WHEN mode = 'translate' THEN word_count ELSE 0 END) AS translation,
+             COUNT(CASE WHEN captured_us IS NOT NULL AND submitted_us IS NOT NULL THEN 1 END) AS measured,
+             SUM(CASE WHEN submitted_us IS NOT NULL THEN COALESCE(captured_us, 0) ELSE 0 END) AS captured_us,
+             SUM(CASE WHEN captured_us IS NOT NULL THEN COALESCE(submitted_us, 0) ELSE 0 END) AS submitted_us
+      FROM history
+      GROUP BY day
+    ''');
     final periodStart = switch (period) {
       'week' => DateTime(
         today.year,
@@ -478,70 +523,39 @@ class SettingsStore {
       _ => null,
     };
     var totalWords = 0, totalSessions = 0;
-    var dictationWords = 0, translationWords = 0, unknownWords = 0;
+    var dictationWords = 0, translationWords = 0;
     var totalMs = 0;
     var capturedUs = 0, submittedUs = 0, measured = 0;
-    final dayWordsMap = <int, int>{};
-    final dayDurationMap = <int, int>{};
+    final dailyTotals = <int, DayStat>{};
     final allActivity = <int, int>{};
-    final daySessions = <int, int>{};
-    final dayDictation = <int, int>{}, dayTranslation = <int, int>{};
 
     for (final row in rows) {
-      final text = row['text'] as String;
-      final createdAtMs = row['created_at'] as int;
-      final durationMs = row['duration_ms'] as int;
-      final words = text.trim().isEmpty
-          ? 0
-          : text.trim().split(RegExp(r'\s+')).length;
+      final date = DateTime.parse(row['day'] as String);
+      final dayKey = date.millisecondsSinceEpoch;
+      final sessions = row['sessions'] as int;
+      allActivity[dayKey] = sessions;
+      if (periodStart != null && date.isBefore(periodStart)) continue;
 
-      final entryDate = DateTime.fromMillisecondsSinceEpoch(createdAtMs);
-      final entryKey = DateTime(
-        entryDate.year,
-        entryDate.month,
-        entryDate.day,
-      ).millisecondsSinceEpoch;
-      allActivity[entryKey] = (allActivity[entryKey] ?? 0) + 1;
-      if (periodStart != null &&
-          createdAtMs < periodStart.millisecondsSinceEpoch) {
-        continue;
-      }
-      totalSessions++;
-      final mode = row['mode'];
-      if (mode == 'dictate') {
-        dictationWords += words;
-      } else if (mode == 'translate') {
-        translationWords += words;
-      } else {
-        unknownWords += words;
-      }
+      final words = row['words'] as int;
+      final durationMs = row['duration_ms'] as int;
+      final dictation = row['dictation'] as int;
+      final translation = row['translation'] as int;
+      totalSessions += sessions;
       totalWords += words;
       totalMs += durationMs;
-      final captured = row['captured_us'] as int?;
-      final submitted = row['submitted_us'] as int?;
-      if (captured != null && submitted != null) {
-        capturedUs += captured;
-        submittedUs += submitted;
-        measured++;
-      }
-
-      if (createdAtMs >= startMs) {
-        final entryDate = DateTime.fromMillisecondsSinceEpoch(createdAtMs);
-        final dayKey = DateTime(
-          entryDate.year,
-          entryDate.month,
-          entryDate.day,
-        ).millisecondsSinceEpoch;
-        daySessions[dayKey] = (daySessions[dayKey] ?? 0) + 1;
-        if (mode == 'dictate') {
-          dayDictation[dayKey] = (dayDictation[dayKey] ?? 0) + words;
-        }
-        if (mode == 'translate') {
-          dayTranslation[dayKey] = (dayTranslation[dayKey] ?? 0) + words;
-        }
-        dayWordsMap[dayKey] = (dayWordsMap[dayKey] ?? 0) + words;
-        dayDurationMap[dayKey] = (dayDurationMap[dayKey] ?? 0) + durationMs;
-      }
+      dictationWords += dictation;
+      translationWords += translation;
+      capturedUs += row['captured_us'] as int;
+      submittedUs += row['submitted_us'] as int;
+      measured += row['measured'] as int;
+      dailyTotals[dayKey] = DayStat(
+        date: date,
+        words: words,
+        sessions: sessions,
+        dictationWords: dictation,
+        translationWords: translation,
+        duration: Duration(milliseconds: durationMs),
+      );
     }
 
     final days = List.generate(daysCount, (i) {
@@ -550,15 +564,8 @@ class SettingsStore {
         today.month,
         today.day - daysCount + 1 + i,
       );
-      final key = d.millisecondsSinceEpoch;
-      return DayStat(
-        date: d,
-        words: dayWordsMap[key] ?? 0,
-        sessions: daySessions[key] ?? 0,
-        dictationWords: dayDictation[key] ?? 0,
-        translationWords: dayTranslation[key] ?? 0,
-        duration: Duration(milliseconds: dayDurationMap[key] ?? 0),
-      );
+      return dailyTotals[d.millisecondsSinceEpoch] ??
+          DayStat(date: d, words: 0, duration: Duration.zero);
     });
 
     final activity = List.generate(181, (i) {
@@ -582,14 +589,10 @@ class SettingsStore {
     return DictationStats(
       activity: activity,
       streak: streak,
-      activeDays: periodStart == null
-          ? allActivity.length
-          : allActivity.keys
-                .where((key) => key >= periodStart.millisecondsSinceEpoch)
-                .length,
+      activeDays: dailyTotals.length,
       dictationWords: dictationWords,
       translationWords: translationWords,
-      unknownWords: unknownWords,
+      unknownWords: totalWords - dictationWords - translationWords,
       totalWords: totalWords,
       totalDuration: Duration(milliseconds: totalMs),
       totalSessions: totalSessions,

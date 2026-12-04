@@ -76,6 +76,9 @@ class SettingsController extends VeloraController {
   bool needsSetup = true;
   bool _keySaved = false;
   int _keyCheckVersion = 0;
+  // shortcut: Recheck after app restart, persist only if that costs quota in practice.
+  static final _keyChecks =
+      Expando<({String key, ModelCatalog catalog, DateTime checkedAt})>();
   bool testingMic = false;
   bool? autoStart;
   bool changingAutoStart = false;
@@ -158,7 +161,11 @@ class SettingsController extends VeloraController {
         _keySaved = key.isNotEmpty;
         pageLoading = false;
       });
-      if (key.isNotEmpty) unawaited(testKey());
+      if (key.isNotEmpty) {
+        unawaited(_testKey(useCached: true));
+      } else {
+        _keyChecks[store] = null;
+      }
     } catch (_) {
       if (!_closed) {
         _updateState(() {
@@ -255,6 +262,7 @@ class SettingsController extends VeloraController {
     try {
       await store.setHistoryRetention(days);
       _updateState(() => historyRetention = days);
+      await refreshHistory();
     } catch (_) {
       _updateState(() => pageError = 'Could not save history retention.');
     }
@@ -263,16 +271,19 @@ class SettingsController extends VeloraController {
   Future<void> clearHistory() async {
     try {
       await store.clearHistory();
-      await refreshHistory();
     } catch (_) {
+      await refreshHistory();
       _updateState(() => pageError = 'Could not clear dictation history.');
+      return;
     }
+    await refreshHistory();
   }
 
   Future<void> saveKey() async {
     try {
       final savedKey = key.text.trim();
       await store.saveApiKey(savedKey);
+      if (_keyChecks[store]?.key != savedKey) _keyChecks[store] = null;
       if (!_closed && key.text.trim() == savedKey) {
         _updateState(() {
           pageError = null;
@@ -282,7 +293,7 @@ class SettingsController extends VeloraController {
         if (savedKey.isEmpty) {
           _updateState(() => keyStatus = 'Key missing');
         } else {
-          await testKey();
+          await _testKey(useCached: true);
         }
       }
     } catch (_) {
@@ -292,22 +303,40 @@ class SettingsController extends VeloraController {
     }
   }
 
-  Future<void> testKey() async {
+  Future<void> testKey() => _testKey();
+
+  Future<void> _testKey({bool useCached = false}) async {
     final key = this.key.text.trim();
     final version = ++_keyCheckVersion;
     if (key.isEmpty) {
       _updateState(() => keyStatus = 'Key missing');
       return;
     }
-    _updateState(() {
-      keyStatus = _keySaved ? 'Checking saved key…' : 'Checking key…';
-    });
+    final cached = useCached && _keySaved ? _keyChecks[store] : null;
+    final age = cached == null
+        ? null
+        : DateTime.now().difference(cached.checkedAt);
+    final reuse =
+        cached?.key == key &&
+        age != null &&
+        !age.isNegative &&
+        age < const Duration(hours: 24);
+    if (!reuse) {
+      _updateState(() {
+        keyStatus = _keySaved ? 'Checking saved key…' : 'Checking key…';
+      });
+    }
     try {
-      final catalog = await service.validateKey(key);
+      final catalog = reuse ? cached!.catalog : await service.validateKey(key);
       final statusCode = catalog.statusCode;
       if (!_closed &&
           version == _keyCheckVersion &&
           this.key.text.trim() == key) {
+        if (!reuse && _keySaved) {
+          _keyChecks[store] = const [200, 400, 401, 403].contains(statusCode)
+              ? (key: key, catalog: catalog, checkedAt: DateTime.now())
+              : null;
+        }
         _updateState(() {
           keyStatus = statusCode == 200
               ? (_keySaved ? 'Connected' : 'Valid — save key')
@@ -331,6 +360,7 @@ class SettingsController extends VeloraController {
       if (!_closed &&
           version == _keyCheckVersion &&
           this.key.text.trim() == key) {
+        if (_keySaved) _keyChecks[store] = null;
         _updateState(() => keyStatus = 'Could not check connection');
       }
     }

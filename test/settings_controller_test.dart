@@ -13,6 +13,12 @@ import 'package:ai_voice_dictator/dictation_controller.dart';
 import 'package:ai_voice_dictator/services/desktop_service.dart';
 import 'package:ai_voice_dictator/services/dictation_service.dart';
 
+// The Windows test renderer does not load the InkSparkle shader.
+ThemeData _testTheme({bool dark = false}) =>
+    (dark ? ui.VeloraTheme.dark() : ui.VeloraTheme.light()).copyWith(
+      splashFactory: InkRipple.splashFactory,
+    );
+
 class FakeSettings implements SettingsStore {
   @override
   bool restoreClipboard() => true;
@@ -144,6 +150,7 @@ class FakeSettings implements SettingsStore {
 class FakeSettingsService implements SettingsService {
   final permission = Completer<bool>();
   final validation = Completer<int>();
+  List<String> availableLiveModels = [];
   Completer<List<InputDevice>>? devicesPending;
   @override
   Future<ModelCatalog> validateKey(String key) async {
@@ -151,7 +158,7 @@ class FakeSettingsService implements SettingsService {
     return (
       statusCode: await validation.future,
       batchModels: const <String>[],
-      liveModels: const <String>[],
+      liveModels: availableLiveModels,
     );
   }
 
@@ -289,7 +296,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -323,7 +330,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -353,7 +360,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -380,7 +387,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller, dictation: dictation),
       ),
     );
@@ -426,7 +433,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.dark(),
+        theme: _testTheme(dark: true),
         home: SettingsView(controller: controller),
       ),
     );
@@ -442,7 +449,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -462,7 +469,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -507,7 +514,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -548,7 +555,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -566,7 +573,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -595,7 +602,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -624,7 +631,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -679,7 +686,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -732,7 +739,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: ui.VeloraTheme.light(),
+        theme: _testTheme(),
         home: SettingsView(controller: controller),
       ),
     );
@@ -831,6 +838,44 @@ void main() {
       expect(controller.keyStatus, 'Unsaved key');
       await controller.closeResources();
       controller.onClose();
+    },
+  );
+  test(
+    'reopening settings reuses a saved key check until the key changes',
+    () async {
+      final store = FakeSettings();
+      final firstService = FakeSettingsService()
+        ..availableLiveModels = ['gemini-live-fake'];
+      SettingsController open(FakeSettingsService service) =>
+          SettingsController(
+            store: store,
+            service: service,
+            onShortcutChanged: (_, _, _) async {},
+          );
+
+      final first = open(firstService);
+      await first.load();
+      firstService.validation.complete(200);
+      await Future<void>.delayed(Duration.zero);
+      await first.closeResources();
+      first.onClose();
+
+      final secondService = FakeSettingsService();
+      final second = open(secondService);
+      await second.load();
+      expect(second.keyStatus, 'Connected');
+      expect(second.liveModels, contains('gemini-live-fake'));
+      expect(secondService.testedKey, isNull);
+
+      second.key.text = 'new-key';
+      second.keyChanged('new-key');
+      final saving = second.saveKey();
+      await Future<void>.delayed(Duration.zero);
+      expect(secondService.testedKey, 'new-key');
+      secondService.validation.complete(200);
+      await saving;
+      await second.closeResources();
+      second.onClose();
     },
   );
   test('saving a key starts validation automatically', () async {

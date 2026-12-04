@@ -71,7 +71,7 @@ void main() {
         ),
       );
       await db.insert('history', {
-        'text': 'old',
+        'text': ' old\u00a0entry\t\n',
         'created_at': DateTime.now().millisecondsSinceEpoch,
         'duration_ms': 1000,
       });
@@ -100,6 +100,8 @@ void main() {
       final stats = await store.stats();
       expect(stats.measuredSessions, 1);
       expect(stats.totalSessions, 2);
+      expect(stats.totalWords, 3);
+      expect(stats.days.last.words, 3);
       expect(stats.submittedAudio.inMicroseconds, 2345678);
       expect(stats.capturedAudio.inMicroseconds, 4123456);
       await store.close();
@@ -262,6 +264,8 @@ void main() {
     final reopened = SettingsStore();
     await reopened.initialize(databasePath: inMemoryDatabasePath);
     expect(reopened.systemPrompt(), 'Write technical words in English.');
+    await store.setSystemPrompt('  ${'x' * 5000}\n');
+    expect(store.systemPrompt(), 'x' * 5000);
     await expectLater(store.setSystemPrompt('x' * 5001), throwsFormatException);
     await store.setSystemPrompt(null);
     expect(store.systemPrompt(), isNull);
@@ -316,7 +320,7 @@ void main() {
     },
   );
   test(
-    'retention is opt-in and deletes expired entries on next save',
+    'retention is opt-in and deletes expired entries as soon as it changes',
     () async {
       SharedPreferences.setMockInitialValues({});
       sqfliteFfiInit();
@@ -337,6 +341,7 @@ void main() {
       await store.addHistory('keep all', const Duration(seconds: 1));
       expect((await store.history()).length, 2);
       await store.setHistoryRetention(30);
+      expect((await store.history()).single.text, 'keep all');
       await expectLater(store.setHistoryRetention(-1), throwsFormatException);
       await store.addHistory('new', const Duration(seconds: 1));
       expect((await store.history()).map((entry) => entry.text), [

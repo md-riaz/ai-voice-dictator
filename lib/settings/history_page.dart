@@ -79,7 +79,7 @@ extension _HistoryPage on _SettingsViewState {
                       builder: (context) => AlertDialog(
                         title: const Text('Change history retention?'),
                         content: Text(
-                          'When your next dictation is saved, entries older than $days days will be permanently deleted.',
+                          'Entries older than $days days will be permanently deleted now.',
                         ),
                         actions: [
                           TextButton(
@@ -104,7 +104,7 @@ extension _HistoryPage on _SettingsViewState {
             Text(
               controller.historyRetention == 0
                   ? 'History is kept until you clear it.'
-                  : 'Older entries are deleted when a new dictation is saved.',
+                  : 'Entries older than the retention period are deleted automatically.',
             ),
             const SizedBox(height: 12),
             if (controller.history.isEmpty)
