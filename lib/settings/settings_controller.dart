@@ -37,13 +37,17 @@ class SettingsController extends VeloraController {
   final key = TextEditingController();
   final target = TextEditingController();
   final modelInput = TextEditingController();
+  final liveModelInput = TextEditingController();
   final systemPrompt = TextEditingController();
   String modelChoice = SettingsStore.defaultModel;
+  String liveModelChoice = SettingsStore.defaultLiveModel;
   static const knownModels = [
     SettingsStore.defaultModel,
-    'gemini-3-flash-preview',
-    'gemini-3.5-flash-lite',
+    SettingsStore.fallbackModel,
+    'gemini-3.5-transcribe',
   ];
+  List<String> batchModels = knownModels;
+  List<String> liveModels = const [SettingsStore.defaultLiveModel];
   StreamSubscription<Uint8List>? samples;
   StreamSubscription<Amplitude>? amplitude;
   List<InputDevice> devices = [];
@@ -119,6 +123,11 @@ class SettingsController extends VeloraController {
         final savedModel = store.model();
         modelChoice = knownModels.contains(savedModel) ? savedModel : 'custom';
         modelInput.text = savedModel;
+        final savedLiveModel = store.liveModel();
+        liveModelChoice = liveModels.contains(savedLiveModel)
+            ? savedLiveModel
+            : 'custom';
+        liveModelInput.text = savedLiveModel;
         systemPrompt.text =
             store.systemPrompt() ?? kDictationSystemInstruction.trim();
         language = store.language();
@@ -158,6 +167,8 @@ class SettingsController extends VeloraController {
       _keyCheckVersion++;
       _keySaved = false;
       keyStatus = value.trim().isEmpty ? 'Key missing' : 'Unsaved key';
+      batchModels = knownModels;
+      liveModels = const [SettingsStore.defaultLiveModel];
     });
   }
 
@@ -285,7 +296,8 @@ class SettingsController extends VeloraController {
       keyStatus = _keySaved ? 'Checking saved key…' : 'Checking key…';
     });
     try {
-      final statusCode = await service.validateKey(key);
+      final catalog = await service.validateKey(key);
+      final statusCode = catalog.statusCode;
       if (!_closed &&
           version == _keyCheckVersion &&
           this.key.text.trim() == key) {
@@ -293,7 +305,19 @@ class SettingsController extends VeloraController {
           keyStatus = statusCode == 200
               ? (_keySaved ? 'Connected' : 'Valid — save key')
               : 'Validation failed (HTTP $statusCode)';
-          if (statusCode == 200 && _keySaved) needsSetup = false;
+          if (statusCode == 200) {
+            if (_keySaved) needsSetup = false;
+            batchModels = {
+              SettingsStore.defaultModel,
+              ...(catalog.batchModels.isEmpty
+                  ? knownModels
+                  : catalog.batchModels),
+            }.toList();
+            liveModels = {
+              SettingsStore.defaultLiveModel,
+              ...catalog.liveModels,
+            }.toList();
+          }
         });
       }
     } catch (_) {
@@ -408,19 +432,29 @@ class SettingsController extends VeloraController {
     _updateState(() => language = value);
   }
 
-  void chooseModel(String value) {
-    _updateState(() => modelChoice = value);
+  void chooseModel(String value, {bool live = false}) {
+    _updateState(() {
+      if (live) {
+        liveModelChoice = value;
+      } else {
+        modelChoice = value;
+      }
+    });
   }
 
-  Future<void> saveModel() async {
-    final model = modelChoice == 'custom'
-        ? modelInput.text.trim()
-        : modelChoice;
-    if (!SettingsStore.validModel(model)) {
+  Future<void> saveModel({bool live = false}) async {
+    final choice = live ? liveModelChoice : modelChoice;
+    final input = live ? liveModelInput : modelInput;
+    final model = choice == 'custom' ? input.text.trim() : choice;
+    if (!SettingsStore.validModel(model) || model == 'custom') {
       throw const FormatException('Use a Gemini model ID, not a URL or path.');
     }
-    await store.setModel(model);
-    _updateState(() => modelInput.text = model);
+    if (live) {
+      await store.setLiveModel(model);
+    } else {
+      await store.setModel(model);
+    }
+    _updateState(() => input.text = model);
   }
 
   Future<void> saveSystemPrompt() async {
@@ -491,6 +525,7 @@ class SettingsController extends VeloraController {
     key.dispose();
     target.dispose();
     modelInput.dispose();
+    liveModelInput.dispose();
     systemPrompt.dispose();
     super.onClose();
   }

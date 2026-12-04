@@ -131,7 +131,10 @@ class GeminiDictationService {
   }
 
   static const maxAudioBytes = 12 * 1024 * 1024;
-  static const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+  static const models = [
+    SettingsStore.defaultModel,
+    SettingsStore.fallbackModel,
+  ];
 
   Future<String> transcribe(
     File audioFile,

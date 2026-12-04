@@ -126,6 +126,8 @@ class DictationStats {
 
 class SettingsStore {
   static const defaultModel = 'gemini-3.1-flash-lite';
+  static const fallbackModel = 'gemini-3.5-flash-lite';
+  static const defaultLiveModel = 'gemini-3.5-transcribe-live';
   static bool validModel(String value) =>
       RegExp(r'^[a-z0-9][a-z0-9.-]{0,99}$').hasMatch(value);
   SettingsStore({FlutterSecureStorage? secureStorage})
@@ -250,6 +252,18 @@ class SettingsStore {
       throw const FormatException('Invalid Gemini model ID.');
     }
     await _prefs.setString('gemini_model', value);
+  }
+
+  String liveModel() {
+    final value = _prefs.getString('live_model');
+    return value != null && validModel(value) ? value : defaultLiveModel;
+  }
+
+  Future<void> setLiveModel(String value) async {
+    if (!validModel(value)) {
+      throw const FormatException('Invalid Gemini live model ID.');
+    }
+    await _prefs.setString('live_model', value);
   }
 
   Future<void> setLanguage(String value) async {

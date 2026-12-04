@@ -16,6 +16,11 @@ import 'package:ai_voice_dictator/services/dictation_service.dart';
 class FakeSettings implements SettingsStore {
   @override
   bool restoreClipboard() => true;
+  String savedLiveModel = SettingsStore.defaultLiveModel;
+  @override
+  String liveModel() => savedLiveModel;
+  @override
+  Future<void> setLiveModel(String value) async => savedLiveModel = value;
   String? savedPrompt;
   @override
   String? systemPrompt() => savedPrompt;
@@ -135,9 +140,13 @@ class FakeSettingsService implements SettingsService {
   final validation = Completer<int>();
   Completer<List<InputDevice>>? devicesPending;
   @override
-  Future<int> validateKey(String key) {
+  Future<ModelCatalog> validateKey(String key) async {
     testedKey = key;
-    return validation.future;
+    return (
+      statusCode: await validation.future,
+      batchModels: const [],
+      liveModels: const [],
+    );
   }
 
   String? testedKey;

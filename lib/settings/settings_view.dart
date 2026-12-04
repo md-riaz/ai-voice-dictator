@@ -66,9 +66,9 @@ class _SettingsViewState extends State<SettingsView> {
     }
   }
 
-  Future<void> _saveModel() async {
+  Future<void> _saveModel({required bool live}) async {
     try {
-      await controller.saveModel();
+      await controller.saveModel(live: live);
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Gemini model saved.')));
@@ -90,6 +90,57 @@ class _SettingsViewState extends State<SettingsView> {
         );
       }
     }
+  }
+
+  Widget _modelPicker({bool live = false}) {
+    final label = live ? 'Live model' : 'Transcription model';
+    final choice = live ? controller.liveModelChoice : controller.modelChoice;
+    final options = {
+      ...(live ? controller.liveModels : controller.batchModels),
+      if (choice != 'custom') choice,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        DropdownButtonFormField<String>(
+          key: ValueKey((live, choice)),
+          initialValue: choice,
+          isExpanded: true,
+          decoration: InputDecoration(labelText: label),
+          items: [
+            for (final model in options)
+              DropdownMenuItem(value: model, child: Text(model)),
+            const DropdownMenuItem(
+              value: 'custom',
+              child: Text('Custom model ID'),
+            ),
+          ],
+          onChanged: (value) {
+            if (value != null) controller.chooseModel(value, live: live);
+          },
+        ),
+        if (choice == 'custom') ...[
+          const SizedBox(height: 14),
+          TextField(
+            controller: live
+                ? controller.liveModelInput
+                : controller.modelInput,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              labelText: 'Custom ${label.toLowerCase()} ID',
+            ),
+            onSubmitted: (_) => _saveModel(live: live),
+          ),
+        ],
+        const SizedBox(height: 14),
+        VeloraButton(
+          label: live ? 'Save live model' : 'Save model',
+          size: VeloraButtonSize.small,
+          onPressed: () => _saveModel(live: live),
+        ),
+      ],
+    );
   }
 
   Future<void> _saveTarget(String value) async {
@@ -383,7 +434,7 @@ class _SettingsViewState extends State<SettingsView> {
                                     ),
                                     const SizedBox(height: 14),
                                     Text(
-                                      'Your key is stored securely on this device. Audio is sent to Gemini, and transcripts are saved in local history.',
+                                      'Your key is stored securely on this device. Audio is sent to Gemini, and transcripts are saved in local history. On free keys, Google may use submitted audio and text to improve its products. Rate limits apply per project.',
                                       style: theme.textTheme.bodySmall
                                           ?.copyWith(
                                             color: colors.onSurfaceVariant,
@@ -408,74 +459,11 @@ class _SettingsViewState extends State<SettingsView> {
                                       'Choose a model or enter a model ID supported by your API key.',
                                     ),
                                     const SizedBox(height: 20),
-                                    Text(
-                                      'Model',
-                                      style: theme.textTheme.labelLarge,
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Semantics(
-                                      label: 'Gemini model',
-                                      child: DropdownButtonFormField<String>(
-                                        initialValue: controller.modelChoice,
-                                        isExpanded: true,
-                                        items: const [
-                                          DropdownMenuItem(
-                                            value: 'gemini-3.1-flash-lite',
-                                            child: Text(
-                                              'Gemini 3.1 Flash-Lite',
-                                            ),
-                                          ),
-                                          DropdownMenuItem(
-                                            value: 'gemini-3-flash-preview',
-                                            child: Text(
-                                              'Gemini 3 Flash Preview',
-                                            ),
-                                          ),
-                                          DropdownMenuItem(
-                                            value: 'gemini-3.5-flash-lite',
-                                            child: Text(
-                                              'Gemini 3.5 Flash-Lite',
-                                            ),
-                                          ),
-                                          DropdownMenuItem(
-                                            value: 'custom',
-                                            child: Text('Custom model ID'),
-                                          ),
-                                        ],
-                                        onChanged: (value) {
-                                          if (value != null) {
-                                            controller.chooseModel(value);
-                                          }
-                                        },
-                                      ),
-                                    ),
-                                    if (controller.modelChoice == 'custom') ...[
-                                      const SizedBox(height: 14),
-                                      Text(
-                                        'Custom model ID',
-                                        style: theme.textTheme.labelLarge,
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Semantics(
-                                        label: 'Custom model ID',
-                                        child: TextField(
-                                          controller: controller.modelInput,
-                                          autocorrect: false,
-                                          enableSuggestions: false,
-                                          decoration: const InputDecoration(
-                                            hintText:
-                                                'e.g. gemini-3.5-flash-lite',
-                                          ),
-                                          onSubmitted: (_) => _saveModel(),
-                                        ),
-                                      ),
+                                    _modelPicker(),
+                                    if (controller.streamPreview) ...[
+                                      const SizedBox(height: 20),
+                                      _modelPicker(live: true),
                                     ],
-                                    const SizedBox(height: 14),
-                                    VeloraButton(
-                                      label: 'Save model',
-                                      size: VeloraButtonSize.small,
-                                      onPressed: _saveModel,
-                                    ),
                                   ],
                                 ),
                               ),

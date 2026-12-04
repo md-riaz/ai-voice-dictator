@@ -7,6 +7,27 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   test(
+    'preserves existing batch model and stores a separate live model',
+    () async {
+      SharedPreferences.setMockInitialValues({'gemini_model': 'gemini-old'});
+      sqfliteFfiInit();
+      final directory = await Directory.systemTemp.createTemp('models_');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = SettingsStore();
+      await store.initialize(databasePath: '${directory.path}/history.sqlite');
+      addTearDown(store.close);
+      expect(store.model(), 'gemini-old');
+      expect(store.liveModel(), SettingsStore.defaultLiveModel);
+      await expectLater(
+        store.setLiveModel('models/gemini-custom'),
+        throwsFormatException,
+      );
+      await store.setLiveModel('gemini-custom');
+      expect(store.liveModel(), 'gemini-custom');
+      expect(store.model(), 'gemini-old');
+    },
+  );
+  test(
     'migrates legacy history and aggregates measured audio separately',
     () async {
       SharedPreferences.setMockInitialValues({});
