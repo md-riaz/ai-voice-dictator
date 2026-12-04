@@ -72,7 +72,7 @@ With live transcription enabled, the translation shortcut previews the source la
 
 ### Recording and request limits
 
-Batch mode sends up to **12 MiB** of audio per recording, about **6.5 minutes** at 16 kHz, mono, 16-bit PCM. Live mode rotates its streaming connection before Gemini's 10-minute session limit. Recovery for a failed live session sends the full recording at stop. Recordings over 12 MiB use Gemini Files for the recovery upload. The app attempts to delete the uploaded audio after use, and Gemini expires any remaining upload after 48 hours.
+Batch mode sends up to **12 MiB** of audio per recording, about **6.5 minutes** at 16 kHz, mono, 16-bit PCM. Live mode rotates its streaming connection before Gemini's 10-minute session limit. If the app cannot confirm that Gemini transcribed the end of the live audio, it sends the full recording at stop for recovery. Recordings over 12 MiB use Gemini Files for the recovery upload. The app attempts to delete the uploaded audio after use, and Gemini expires any remaining upload after 48 hours.
 
 Connecting to Gemini has a 25-second timeout. The initial response and non-streaming requests use a duration-based timeout of 30–300 seconds; a streaming response times out after 20 seconds without data. Retries and fallback models can make the total wait longer.
 

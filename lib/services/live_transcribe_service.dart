@@ -21,7 +21,6 @@ class LiveTranscribeService {
   static const unavailable = 'Live unavailable — will transcribe at stop';
   static const _frameBytes = 3200;
   static const _maxBufferedBytes = _frameBytes * 150;
-  static const _drainSettle = Duration(milliseconds: 500);
   static const _path =
       '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
@@ -205,14 +204,27 @@ class LiveTranscribeService {
 
   Future<bool> _drain(_Connection connection) async {
     _acceptAudio = false;
-    final drained = connection.drained = Completer<bool>();
     _flush(connection, partial: true);
     if (_connection != connection) return false;
     if (!connection.sentAudio) return true;
+    final drained = connection.drained = Completer<bool>();
     _send(connection, {
       'realtimeInput': {'audioStreamEnd': true},
     });
+    _checkDrain(connection);
     return drained.future.timeout(drainTimeout, onTimeout: () => false);
+  }
+
+  void _checkDrain(_Connection connection) {
+    final drained = connection.drained;
+    if (drained == null || drained.isCompleted || connection.interimPending) {
+      return;
+    }
+    // At 16 kHz PCM16, 32 bytes are one millisecond. Turn boundaries can
+    // precede final input transcripts, so require coverage of the sent audio.
+    if ((connection.finalEndSeconds ?? 0) * 32000 >= connection.sentBytes) {
+      drained.complete(true);
+    }
   }
 
   void _flush(_Connection connection, {bool partial = false}) {
@@ -223,7 +235,7 @@ class LiveTranscribeService {
       if (!partial && remaining < _frameBytes) break;
       final length = remaining >= _frameBytes ? _frameBytes : remaining & ~1;
       final end = offset + length;
-      connection.sentAudio = true;
+      connection.sentBytes += length;
       _send(connection, {
         'realtimeInput': {
           'audio': {
@@ -275,36 +287,31 @@ class LiveTranscribeService {
       connection.ready.complete(true);
     }
     if (json['serverContent'] case final Map<String, dynamic> content) {
-      var transcriptChanged = false;
       if (content['interimInputTranscription'] case {
         'text': final String text,
       }) {
         connection.interimPending = text.trim().isNotEmpty;
-        transcriptChanged = true;
         _interim.add(text);
       }
-      if (content['inputTranscription'] case {'text': final String text}
-          when _connection == connection) {
+      if (content['inputTranscription']
+          case final Map<String, dynamic> finalText
+          when _connection == connection && finalText['text'] is String) {
         connection.interimPending = false;
-        transcriptChanged = true;
+        final text = finalText['text'] as String;
+        final offset = finalText['endOffset'];
+        if (offset is String && offset.endsWith('s')) {
+          final seconds = double.tryParse(
+            offset.substring(0, offset.length - 1),
+          );
+          if (seconds != null &&
+              seconds.isFinite &&
+              seconds > (connection.finalEndSeconds ?? 0)) {
+            connection.finalEndSeconds = seconds;
+          }
+        }
         if (!failed && text.trim().isNotEmpty) _final.add(text);
       }
-      final drained = connection.drained;
-      if (drained == null || drained.isCompleted) return;
-      final turnEnded =
-          (content['turnComplete'] == true ||
-              content['generationComplete'] == true) &&
-          content['interactionStatus'] != 'IN_PROGRESS';
-      if (!transcriptChanged && !turnEnded) return;
-      connection.settle?.cancel();
-      if (turnEnded || content['inputTranscription'] != null) {
-        connection.drainBoundary = true;
-      }
-      if (connection.drainBoundary && !connection.interimPending) {
-        // shortcut: the API does not correlate end-of-audio with a response;
-        // wait for independently delivered final text until it offers an acknowledgment.
-        connection.settle = Timer(_drainSettle, () => drained.complete(true));
-      }
+      _checkDrain(connection);
     }
   }
 
@@ -336,7 +343,6 @@ class LiveTranscribeService {
     final connection = _connection;
     _connection = null;
     if (connection == null) return;
-    connection.settle?.cancel();
     if (!connection.ready.isCompleted) connection.ready.complete(false);
     final drained = connection.drained;
     if (drained != null && !drained.isCompleted) drained.complete(false);
@@ -414,9 +420,9 @@ class _Connection {
   final ready = Completer<bool>();
   Completer<bool>? drained;
   StreamSubscription<dynamic>? subscription;
-  Timer? settle;
-  bool sentAudio = false;
+  int sentBytes = 0;
+  double? finalEndSeconds;
+  bool get sentAudio => sentBytes != 0;
   bool mayRetry = true;
   bool interimPending = false;
-  bool drainBoundary = false;
 }

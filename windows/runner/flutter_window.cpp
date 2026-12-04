@@ -378,7 +378,8 @@ LRESULT CALLBACK KeyboardHook(int code, WPARAM message, LPARAM data) {
   const bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
   if (!down && !up) return CallNextHookEx(hook, code, message, data);
   const auto key = event->vkCode;
-  if (key == VK_ESCAPE && down && recording) {
+  if (key == VK_ESCAPE && down &&
+      (recording || (hud_preparing && hud_window && IsWindowVisible(hud_window)))) {
     KillTimer(key_window, kHoldTimer);
     hold_started = false;
     chord_used = true;

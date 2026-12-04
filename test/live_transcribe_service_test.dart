@@ -49,12 +49,13 @@ void main() {
     expect(socket.audio, [_pcm(3200, 1), _pcm(400, 1)]);
     expect(socket.sent.last, _audioEnd);
     socket.content(done: true);
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(socket.closed, isFalse);
     socket.content(interim: 'good');
     await tester.pump(const Duration(milliseconds: 500));
     expect(socket.closed, isFalse);
-    socket.content(segment: 'goodbye');
-    await tester.pump(const Duration(milliseconds: 500));
+    socket.content(segment: 'goodbye', endOffset: '0.1125s');
+    await tester.pump();
     await finishing;
 
     expect(events, [
@@ -92,8 +93,8 @@ void main() {
     expect(first.sent.last, _audioEnd);
     service.add(_pcm(1600, 2));
     expect(second.sent, isEmpty);
-    first.content(segment: 'first', done: true);
-    await tester.pump(const Duration(milliseconds: 500));
+    first.content(segment: 'first', endOffset: '0.1s', done: true);
+    await tester.pump();
     expect(first.closed, isTrue);
     expect(service.failed, isFalse);
     expect(second.sent, hasLength(1));
@@ -108,8 +109,8 @@ void main() {
 
     final finishing = service.finish();
     await tester.pump();
-    second.content(segment: 'second', done: true);
-    await tester.pump(const Duration(milliseconds: 500));
+    second.content(segment: 'second', endOffset: '0.1s', done: true);
+    await tester.pump();
     await finishing;
     expect(segments, ['first', 'second']);
     expect(service.failed, isFalse);
@@ -221,6 +222,7 @@ void main() {
     final finishing = service.finish();
     await tester.pump();
     expect(socket.sent.last, _audioEnd);
+    socket.content(segment: 'earlier segment', endOffset: '0.001s', done: true);
     await tester.pump(drainTimeout);
     await finishing;
 
@@ -263,11 +265,20 @@ class _FakeSocket extends Stream<dynamic> implements WebSocket {
     _messages.add(binary ? utf8.encode(text) : text);
   }
 
-  void content({String? interim, String? segment, bool done = false}) {
+  void content({
+    String? interim,
+    String? segment,
+    String? endOffset,
+    bool done = false,
+  }) {
     receive({
       'serverContent': {
         if (interim != null) 'interimInputTranscription': {'text': interim},
-        if (segment != null) 'inputTranscription': {'text': segment},
+        if (segment != null)
+          'inputTranscription': {
+            'text': segment,
+            'endOffset': ?endOffset,
+          },
         if (done) 'turnComplete': true,
       },
     });
