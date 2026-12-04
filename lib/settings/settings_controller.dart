@@ -58,6 +58,7 @@ class SettingsController extends VeloraController {
   String? device;
   String language = 'auto';
   bool typeText = false;
+  bool restoreClipboard = true;
   bool streamPreview = false;
   String shortcut = 'Ctrl+Win';
   String translationShortcut = 'Ctrl+Win+Alt';
@@ -122,6 +123,7 @@ class SettingsController extends VeloraController {
             store.systemPrompt() ?? kDictationSystemInstruction.trim();
         language = store.language();
         typeText = store.typeText();
+        restoreClipboard = store.restoreClipboard();
         streamPreview = store.streamPreview();
         shortcut = store.shortcut();
         translationShortcut = store.translationShortcut();
@@ -435,6 +437,11 @@ class SettingsController extends VeloraController {
   Future<void> setTypeText(bool value) async {
     await store.setTypeText(value);
     _updateState(() => typeText = value);
+  }
+
+  Future<void> setRestoreClipboard(bool value) async {
+    await store.setRestoreClipboard(value);
+    _updateState(() => restoreClipboard = value);
   }
 
   Future<void> resetSystemPrompt() async {

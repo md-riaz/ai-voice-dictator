@@ -982,6 +982,21 @@ class _SettingsViewState extends State<SettingsView> {
                                 padding: const EdgeInsets.all(24),
                                 child: SwitchListTile(
                                   contentPadding: EdgeInsets.zero,
+                                  title: const Text(
+                                    'Restore previous clipboard after paste',
+                                  ),
+                                  value: controller.restoreClipboard,
+                                  onChanged: controller.setRestoreClipboard,
+                                ),
+                              ),
+                            if (_page == 3) const SizedBox(height: 16),
+                            if (_page == 3)
+                              VeloraCard(
+                                elevated: false,
+                                color: colors.surfaceContainerLowest,
+                                padding: const EdgeInsets.all(24),
+                                child: SwitchListTile(
+                                  contentPadding: EdgeInsets.zero,
                                   title: const Text('Launch at sign-in'),
                                   subtitle: Text(
                                     controller.autoStart == null

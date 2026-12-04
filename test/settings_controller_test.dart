@@ -14,6 +14,8 @@ import 'package:ai_voice_dictator/services/desktop_service.dart';
 import 'package:ai_voice_dictator/services/dictation_service.dart';
 
 class FakeSettings implements SettingsStore {
+  @override
+  bool restoreClipboard() => true;
   String? savedPrompt;
   @override
   String? systemPrompt() => savedPrompt;

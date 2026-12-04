@@ -45,17 +45,20 @@ class DictationService {
   LivePreview? _livePreview;
   LivePreview? _finishingLive;
   GeminiDictationService? _gemini;
-  bool _cancelled = false;
+  int _generation = 0;
 
   void cancelProcessing() {
-    _cancelled = true;
+    _generation++;
     _livePreview?.stop();
     _finishingLive?.stop();
     _gemini?.cancel();
+    _livePreview = null;
+    _finishingLive = null;
+    _gemini = null;
   }
 
-  void _checkCancelled() {
-    if (_cancelled) {
+  void _checkCancelled(int generation) {
+    if (generation != _generation) {
       throw const DictationException('cancelled', 'Dictation cancelled.');
     }
   }
@@ -66,13 +69,15 @@ class DictationService {
   }
 
   Future<void> start({bool translate = false}) async {
-    _cancelled = false;
+    final generation = ++_generation;
     _audit.clear();
     final startupClock = Stopwatch()..start();
     _recordAudit('Recording: setup started 0ms');
     await _checkPasswordField();
+    _checkCancelled(generation);
     historySaveFailed = false;
     final key = await settings.apiKey();
+    _checkCancelled(generation);
     if (key.isEmpty) {
       throw const DictationException(
         'key_missing',
@@ -86,6 +91,7 @@ class DictationService {
     final preview = translate ? null : onLivePreview;
     if (preview == null) {
       await audio.start(deviceId: settings.deviceId());
+      await _checkCapture(generation);
       _recordAudit(
         'Recording: microphone started ${startupClock.elapsedMilliseconds}ms',
       );
@@ -94,7 +100,9 @@ class DictationService {
         key,
         model: settings.model(),
         systemPrompt: settings.systemPrompt(),
-        onAudit: _recordAudit,
+        onAudit: (event) {
+          if (generation == _generation) _recordAudit(event);
+        },
       );
       _gemini = service;
       final playground = playgroundActive?.call() == true;
@@ -105,7 +113,9 @@ class DictationService {
       late final LivePreview live;
       live = LivePreview(
         onStatus: preview,
-        onAudit: _recordAudit,
+        onAudit: (event) {
+          if (generation == _generation) _recordAudit(event);
+        },
         transcribe: (file, seconds, context, update) => service.transcribe(
           file,
           seconds,
@@ -130,7 +140,11 @@ class DictationService {
             if (desktop.captureTarget() != target) {
               throw StateError('Target window changed.');
             }
-            await desktop.typeText(delta, target);
+            await desktop.typeText(
+              delta,
+              target,
+              active: () => live.active && generation == _generation,
+            );
           }
           preview(accumulated);
         },
@@ -138,23 +152,33 @@ class DictationService {
       _livePreview = live;
       try {
         await audio.startLive(live.add, deviceId: settings.deviceId());
+        await _checkCapture(generation);
         _recordAudit(
           'Recording: microphone started ${startupClock.elapsedMilliseconds}ms',
         );
       } catch (_) {
         live.stop();
-        _livePreview = null;
+        if (identical(_livePreview, live)) _livePreview = null;
+        if (identical(_gemini, service)) _gemini = null;
         rethrow;
       }
     }
   }
 
+  Future<void> _checkCapture(int generation) async {
+    if (generation == _generation) return;
+    final recording = await audio.stop();
+    if (recording != null) await recording.file.delete();
+    _checkCancelled(generation);
+  }
+
   Future<void> finish({void Function(String)? onChunk}) async {
+    final generation = _generation;
     final afterStopClock = Stopwatch()..start();
     void audit(String stage) {
       final message =
           'After stop: $stage ${afterStopClock.elapsedMilliseconds}ms';
-      _recordAudit(message);
+      if (generation == _generation) _recordAudit(message);
       if (kDebugMode) debugPrint(message);
     }
 
@@ -168,14 +192,16 @@ class DictationService {
     try {
       recording = await audio.stop();
       audit('audio stopped');
-      _checkCancelled();
+      _checkCancelled(generation);
       await live?.finish();
-      _checkCancelled();
+      _checkCancelled(generation);
       audit('live queue complete');
     } catch (_) {
       live?.stop();
-      _finishingLive = null;
-      _gemini = null;
+      if (generation == _generation) {
+        _finishingLive = null;
+        _gemini = null;
+      }
       if (recording != null && await recording.file.exists()) {
         await recording.file.delete();
       }
@@ -188,9 +214,9 @@ class DictationService {
       );
     }
     try {
-      _checkCancelled();
+      _checkCancelled(generation);
       await _checkPasswordField();
-      _checkCancelled();
+      _checkCancelled(generation);
       DictationGuardrails.validateAudio(recording.file, recording.durationMs);
       if (live != null && !live.failed && !live.hasSpeech) {
         audit('live silent');
@@ -222,10 +248,12 @@ class DictationService {
               key,
               model: model,
               systemPrompt: settings.systemPrompt(),
-              onAudit: _recordAudit,
+              onAudit: (event) {
+                if (generation == _generation) _recordAudit(event);
+              },
             );
+            _checkCancelled(generation);
             _gemini = service;
-            _checkCancelled();
             return service.transcribe(
               file,
               duration,
@@ -240,6 +268,7 @@ class DictationService {
         text = live.text.trim();
       } else {
         final apiKey = await settings.apiKey();
+        _checkCancelled(generation);
         final requestClock = Stopwatch()..start();
         audit('full request start');
         text = await transcribe(
@@ -253,16 +282,33 @@ class DictationService {
         geminiRequest = requestClock.elapsed;
         audit('full request complete');
       }
-      _checkCancelled();
+      _checkCancelled(generation);
       final afterStop = afterStopClock.elapsed;
-      var clipboardSaved = true;
-      try {
-        await desktop.copyTranscript(text);
-      } catch (_) {
-        clipboardSaved = false;
+      final restoreClipboard = settings.restoreClipboard();
+      bool active() => generation == _generation;
+      var clipboardSaved = false;
+      Future<bool> saveClipboard() async {
+        if (clipboardSaved) return true;
+        _checkCancelled(generation);
+        try {
+          await desktop.copyTranscript(text);
+          clipboardSaved = true;
+        } catch (_) {
+          clipboardSaved = false;
+        }
+        return clipboardSaved;
       }
-      _checkCancelled();
-      audit('clipboard attempted');
+
+      Future<DictationException>
+      clipboardFallback() async => DictationException(
+        'clipboard_fallback',
+        await saveClipboard()
+            ? 'Could not paste automatically. Your text is copied to clipboard!'
+            : 'Transcript saved in history. Clipboard unavailable.',
+      );
+
+      if (!restoreClipboard) await saveClipboard();
+      _checkCancelled(generation);
       try {
         historyId = await settings.addHistory(
           text,
@@ -275,57 +321,52 @@ class DictationService {
           mode: _translate ? 'translate' : 'dictate',
         );
       } catch (_) {
-        historySaveFailed = true;
+        if (generation == _generation) historySaveFailed = true;
       }
-      _checkCancelled();
+      _checkCancelled(generation);
       audit('history attempted');
-      if (!clipboardSaved && historySaveFailed) {
-        throw StateError(
-          'Could not save the transcript to the clipboard or history.',
-        );
+      if (historySaveFailed) {
+        await saveClipboard();
+        _checkCancelled(generation);
       }
       if (liveComplete) return;
       if (live?.deliveryAttempted == true) {
+        final copied = await saveClipboard();
+        _checkCancelled(generation);
         throw StateError(
-          'Live typing was interrupted. The complete transcript is on the clipboard; some text may already be typed.',
+          copied
+              ? 'Live typing was interrupted. The complete transcript is on the clipboard.'
+              : historySaveFailed
+              ? 'Live typing was interrupted. The complete transcript could not be saved.'
+              : 'Live typing was interrupted. The complete transcript is in history. Clipboard unavailable.',
         );
       }
       await _checkPasswordField();
-      _checkCancelled();
+      _checkCancelled(generation);
       if (canPaste != null && !canPaste!()) {
-        throw DictationException(
-          'clipboard_fallback',
-          clipboardSaved
-              ? 'Could not paste automatically. Your text is copied to clipboard!'
-              : 'Transcript saved in history. Clipboard unavailable.',
-        );
+        throw await clipboardFallback();
       }
       if (playgroundActive?.call() == true) {
         if (insertPlayground?.call(text) != true) {
-          throw DictationException(
-            'clipboard_fallback',
-            clipboardSaved
-                ? 'Could not paste automatically. Your text is copied to clipboard!'
-                : 'Transcript saved in history. Clipboard unavailable.',
-          );
+          throw await clipboardFallback();
         }
       } else {
         final target = desktop.captureTarget();
         if (target == 0) {
-          throw DictationException(
-            'clipboard_fallback',
-            clipboardSaved
-                ? 'Could not paste automatically. Your text is copied to clipboard!'
-                : 'Transcript saved in history. Clipboard unavailable.',
-          );
+          throw await clipboardFallback();
         }
-        if (settings.typeText() || !clipboardSaved) {
-          await desktop.typeText(text, target);
+        if (settings.typeText() || (!restoreClipboard && !clipboardSaved)) {
+          await desktop.typeText(text, target, active: active);
         } else {
           try {
-            await desktop.paste(text, target);
+            await desktop.paste(
+              text,
+              target,
+              restoreClipboard: restoreClipboard && !historySaveFailed,
+              active: active,
+            );
           } on PasteNotDispatched {
-            await desktop.typeText(text, target);
+            await desktop.typeText(text, target, active: active);
           }
         }
       }
@@ -333,14 +374,16 @@ class DictationService {
       audit('delivery or processing failed: ${error.runtimeType}');
       rethrow;
     } finally {
-      _finishingLive = null;
-      _gemini = null;
+      if (generation == _generation) {
+        _finishingLive = null;
+        _gemini = null;
+      }
       audit('processing finished');
-      if (historyId != null) {
+      if (historyId != null && generation == _generation) {
         try {
           await settings.updateTechnicalDetails(historyId, List.of(_audit));
         } catch (_) {
-          historySaveFailed = true;
+          if (generation == _generation) historySaveFailed = true;
         }
       }
       if (await recording.file.exists()) await recording.file.delete();
@@ -349,7 +392,10 @@ class DictationService {
   }
 
   Future<void> _checkPasswordField() async {
-    final status = await passwordCheck?.call();
+    final status = await passwordCheck?.call().timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => PasswordFieldStatus.unknown,
+    );
     if (status == PasswordFieldStatus.password) {
       throw const DictationException(
         'password_field',
@@ -366,8 +412,6 @@ class DictationService {
 
   Future<void> cancel() async {
     cancelProcessing();
-    _livePreview?.stop();
-    _livePreview = null;
     final recording = await audio.stop();
     if (recording != null && await recording.file.exists()) {
       await recording.file.delete();

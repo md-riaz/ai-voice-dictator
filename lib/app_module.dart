@@ -29,16 +29,10 @@ class AppModule {
     late final DictationController controller;
     late final AppModule module;
     var exiting = false;
-    Future<void> keyEvents = Future.value();
     final desktop = DesktopService(
       onHotkey: () => unawaited(controller.toggle()),
       onTranslate: () => unawaited(controller.toggle(translate: true)),
-      onKeyEvent: (event) {
-        if (controller.processing) return;
-        keyEvents = keyEvents
-            .then((_) => controller.handleShortcut(event))
-            .catchError((Object error) {});
-      },
+      onKeyEvent: (event) => controller.dispatchShortcut(event),
       onSettings: () => unawaited(controller.showSettings()),
       onSettingsClosed: () => unawaited(module.closeSettings()),
       onPause: () => controller.paused = !controller.paused,

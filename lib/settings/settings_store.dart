@@ -211,6 +211,9 @@ class SettingsStore {
   bool typeText() => _prefs.getBool('type_text') ?? false;
   Future<void> setTypeText(bool value) async =>
       _prefs.setBool('type_text', value);
+  bool restoreClipboard() => _prefs.getBool('restore_clipboard') ?? true;
+  Future<void> setRestoreClipboard(bool value) async =>
+      _prefs.setBool('restore_clipboard', value);
   bool streamPreview() => _prefs.getBool('stream_preview') ?? false;
   Future<void> setStreamPreview(bool value) async =>
       _prefs.setBool('stream_preview', value);

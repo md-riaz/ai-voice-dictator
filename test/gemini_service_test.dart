@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:ai_voice_dictator/guardrails.dart';
 import 'package:ai_voice_dictator/services/gemini_service.dart';
+import 'package:ai_voice_dictator/settings/settings_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -221,7 +222,7 @@ void main() {
         payload['system_instruction']['parts'][0]['text'],
         contains('language directive explicitly requests translation'),
       );
-      if (count++ == 0) return http.Response('', 429);
+      if (count++ == 0) return http.Response('', 404);
       return http.Response(
         jsonEncode({
           'candidates': [
@@ -390,11 +391,13 @@ void main() {
     expect(calls, 1);
   });
   test(
-    'explains a quota failure after both models reject the request',
+    'explains a quota failure without retrying or switching models',
     () async {
-      final client = MockClient(
-        (_) async => http.Response('private response', 429),
-      );
+      var calls = 0;
+      final client = MockClient((_) async {
+        calls++;
+        return http.Response('private response', 429);
+      });
       final service = GeminiDictationService('secret', client: client);
       await expectLater(
         service.transcribe(audio, 3),
@@ -408,8 +411,46 @@ void main() {
               ),
         ),
       );
+      expect(calls, 1);
     },
   );
+  test('retries HTTP 503 once without switching models', () async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      expect(request.url.path, contains(SettingsStore.defaultModel));
+      return http.Response('', 503, headers: {'Retry-After': '1'});
+    });
+    final service = GeminiDictationService('secret', client: client);
+    final stopwatch = Stopwatch()..start();
+    await expectLater(
+      service.transcribe(audio, 3),
+      throwsA(isA<DictationException>()),
+    );
+    expect(calls, 2);
+    expect(stopwatch.elapsedMilliseconds, greaterThanOrEqualTo(1000));
+  });
+
+  test('a rejected streamed transcript does not fall back', () async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      expect(request.url.path, endsWith(':streamGenerateContent'));
+      return http.Response(
+        'data: {"candidates":[{"content":{"parts":[{"text":"As an AI"}]}}]}\n',
+        200,
+      );
+    });
+    final service = GeminiDictationService('secret', client: client);
+    await expectLater(
+      service.transcribe(audio, 3, onChunk: (_) {}),
+      throwsA(
+        isA<DictationException>().having((e) => e.code, 'code', 'no_speech'),
+      ),
+    );
+    expect(calls, 1);
+  });
+
   test('rejects unusually long model output', () {
     expect(
       () => DictationGuardrails.sanitizeResponse(

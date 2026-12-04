@@ -162,7 +162,7 @@ class LivePreview {
 
   Future<void> finish() async {
     if (_active && !failed) _emit();
-    await _queue;
+    await _queue.timeout(const Duration(seconds: 20), onTimeout: _fail);
     _active = false;
   }
 

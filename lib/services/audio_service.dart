@@ -21,7 +21,14 @@ Future<File> preserveDebugRecording(
     p.join(temporaryDirectory.path, 'ai_voice_dictator_debug_audio'),
   );
   await directory.create(recursive: true);
-  return file.copy(p.join(directory.path, p.basename(file.path)));
+  final copy = await file.copy(p.join(directory.path, 'latest.wav'));
+  await for (final entry in directory.list(followLinks: false)) {
+    if (entry is File &&
+        RegExp(r'^dictation_\d+\.wav$').hasMatch(p.basename(entry.path))) {
+      await entry.delete();
+    }
+  }
+  return copy;
 }
 
 Future<Duration> normalizedWavDuration(File file) async {
@@ -219,10 +226,13 @@ class RecordedAudioResult {
 }
 
 class AudioService {
-  final AudioRecorder _recorder = AudioRecorder();
+  AudioRecorder _recorder = AudioRecorder();
   final Stopwatch _clock = Stopwatch();
   String? _path;
+  bool _starting = false;
+  Future<RecordedAudioResult?>? _stopOperation;
   IOSink? _pcmSink;
+  StreamSubscription<Uint8List>? _pcmSubscription;
   Completer<void>? _streamDone;
   Object? _streamError;
 
@@ -240,13 +250,31 @@ class AudioService {
     String? deviceId,
     void Function(Uint8List)? onAudio,
   }) async {
-    if (_path != null) throw StateError('A recording is already active.');
-    if (!await _recorder.hasPermission()) {
+    if (_starting || _path != null) {
+      throw StateError('A recording is already active.');
+    }
+    _starting = true;
+    try {
+      await _beginCapture(deviceId, onAudio);
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> _beginCapture(
+    String? deviceId,
+    void Function(Uint8List)? onAudio,
+  ) async {
+    final recorder = _recorder;
+    if (!await _awaitRecorder(recorder, recorder.hasPermission())) {
       throw Exception('Microphone permission denied.');
     }
     InputDevice? device;
     if (deviceId != null && deviceId.isNotEmpty) {
-      final devices = await listDevices();
+      final devices = await _awaitRecorder(
+        recorder,
+        recorder.listInputDevices(),
+      );
       device = devices.where((item) => item.id == deviceId).firstOrNull;
       if (device == null) {
         throw Exception('The selected microphone is unavailable.');
@@ -262,29 +290,37 @@ class AudioService {
     _path = file.path;
     try {
       if (onAudio == null) {
-        await _recorder.start(
-          RecordConfig(
-            encoder: AudioEncoder.wav,
-            sampleRate: 16000,
-            numChannels: 1,
-            device: device,
+        await _awaitRecorder(
+          recorder,
+          recorder.start(
+            RecordConfig(
+              encoder: AudioEncoder.wav,
+              sampleRate: 16000,
+              numChannels: 1,
+              device: device,
+            ),
+            path: file.path,
           ),
-          path: file.path,
+          staleOutput: file,
         );
       } else {
         _pcmSink = file.openWrite();
         final streamDone = Completer<void>();
         _streamDone = streamDone;
         _streamError = null;
-        final stream = await _recorder.startStream(
-          RecordConfig(
-            encoder: AudioEncoder.pcm16bits,
-            sampleRate: 16000,
-            numChannels: 1,
-            device: device,
+        final stream = await _awaitRecorder(
+          recorder,
+          recorder.startStream(
+            RecordConfig(
+              encoder: AudioEncoder.pcm16bits,
+              sampleRate: 16000,
+              numChannels: 1,
+              device: device,
+            ),
           ),
+          staleOutput: file,
         );
-        stream.listen(
+        _pcmSubscription = stream.listen(
           (bytes) {
             _pcmSink?.add(bytes);
             onAudio(bytes);
@@ -301,27 +337,74 @@ class AudioService {
         ..reset()
         ..start();
     } catch (_) {
-      await _pcmSink?.close();
-      _pcmSink = null;
-      _streamDone = null;
-      _path = null;
-      if (await file.exists()) await file.delete();
+      try {
+        await _closePcm();
+      } finally {
+        _path = null;
+        if (await file.exists()) await file.delete();
+      }
       rethrow;
     }
   }
 
-  Future<RecordedAudioResult?> stop() async {
+  Future<T> _awaitRecorder<T>(
+    AudioRecorder recorder,
+    Future<T> operation, {
+    File? staleOutput,
+  }) => operation.timeout(
+    const Duration(seconds: 5),
+    onTimeout: () {
+      if (identical(recorder, _recorder)) _recorder = AudioRecorder();
+      unawaited(
+        () async {
+          try {
+            await recorder.dispose();
+          } finally {
+            if (staleOutput != null && await staleOutput.exists()) {
+              await staleOutput.delete();
+            }
+          }
+        }().catchError((Object error) {}),
+      );
+      throw const DictationException(
+        'microphone_timeout',
+        'The microphone did not respond. Try again.',
+      );
+    },
+  );
+
+  Future<void> _closePcm() async {
+    final subscription = _pcmSubscription;
+    final sink = _pcmSink;
+    _pcmSubscription = null;
+    _pcmSink = null;
+    _streamDone = null;
+    try {
+      await subscription?.cancel();
+    } finally {
+      await sink?.close();
+    }
+  }
+
+  Future<RecordedAudioResult?> stop() =>
+      _stopOperation ??= _stop().whenComplete(() => _stopOperation = null);
+
+  Future<RecordedAudioResult?> _stop() async {
     final originalPath = _path;
     if (originalPath == null) return null;
     _clock.stop();
     final duration = _clock.elapsedMilliseconds;
     try {
-      final recordedPath = await _recorder.stop();
+      final recorder = _recorder;
+      final recordedPath = await _awaitRecorder(
+        recorder,
+        recorder.stop(),
+        staleOutput: File(originalPath),
+      );
       var path = recordedPath;
       if (_streamDone != null) {
-        await _streamDone!.future;
-        await _pcmSink?.close();
-        _pcmSink = null;
+        await _streamDone!.future.timeout(const Duration(seconds: 5));
+        await _closePcm();
         if (_streamError != null) throw StateError('Microphone stream failed.');
         final file = File(originalPath);
         if (await file.length() + 44 > 12 * 1024 * 1024) {
@@ -342,11 +425,7 @@ class AudioService {
       final file = File(path);
       if (kDebugMode) {
         try {
-          final copy = await preserveDebugRecording(
-            file,
-            await getTemporaryDirectory(),
-          );
-          debugPrint('Debug audio saved: ${copy.path}');
+          await preserveDebugRecording(file, await getTemporaryDirectory());
         } catch (error) {
           debugPrint('Could not save debug audio: ${error.runtimeType}');
         }
@@ -360,28 +439,31 @@ class AudioService {
         submittedAudio: metrics.submitted,
       );
     } catch (_) {
-      await _pcmSink?.close();
-      _pcmSink = null;
-      final file = File(originalPath);
-      if (await file.exists()) await file.delete();
+      try {
+        await _closePcm();
+      } finally {
+        final file = File(originalPath);
+        if (await file.exists()) await file.delete();
+      }
       rethrow;
     } finally {
       _path = null;
-      _streamDone = null;
-      _pcmSink = null;
     }
   }
 
   Future<void> dispose() async {
     final path = _path;
     try {
-      await _recorder.dispose();
-      await _pcmSink?.close();
+      await _recorder.dispose().timeout(const Duration(seconds: 5));
     } finally {
-      _path = null;
-      if (path != null) {
-        final file = File(path);
-        if (await file.exists()) await file.delete();
+      try {
+        await _closePcm();
+      } finally {
+        _path = null;
+        if (path != null) {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        }
       }
     }
   }

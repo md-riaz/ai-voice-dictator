@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -11,7 +12,6 @@ import '../settings/settings_store.dart';
 
 enum DictationLanguageMode { auto, codeSwitching, translate }
 
-@visibleForTesting
 Duration geminiRequestTimeout(int durationSec) => Duration(
   seconds: (20 + (durationSec.clamp(0, 467) * 0.6).round()).clamp(30, 300),
 );
@@ -185,9 +185,9 @@ class GeminiDictationService {
     final client =
         _client ??
         IOClient(HttpClient()..connectionTimeout = const Duration(seconds: 25));
-    _checkCancelled();
     _activeClient = client;
     try {
+      _checkCancelled();
       final bytes = await audioFile.readAsBytes();
       audit('audio read');
       if (bytes.length > maxAudioBytes) {
@@ -231,7 +231,46 @@ class GeminiDictationService {
       };
       audit('audio encoded');
       String? failure;
+      var requests = 0;
+      var retriedUnavailable = false;
+
+      Future<void> waitForRetry(Map<String, String> headers) async {
+        final retryAfter = headers.entries
+            .where((entry) => entry.key.toLowerCase() == 'retry-after')
+            .firstOrNull
+            ?.value;
+        var delay = Duration(milliseconds: 600 + Random().nextInt(301));
+        if (retryAfter != null) {
+          final seconds = int.tryParse(retryAfter);
+          Duration? retryDelay;
+          if (seconds != null) {
+            retryDelay = Duration(seconds: seconds);
+          } else {
+            try {
+              retryDelay = HttpDate.parse(retryAfter)
+                  .difference(DateTime.now());
+            } on FormatException {
+              // Ignore malformed provider headers.
+            }
+          }
+          if (retryDelay != null && retryDelay > delay) delay = retryDelay;
+        }
+        if (delay >= requestTimeout) {
+          throw const DictationException(
+            'api_unavailable',
+            'Gemini is temporarily unavailable. Try again later.',
+          );
+        }
+        await Future<void>.delayed(delay);
+        _checkCancelled();
+      }
+
+      const quotaError = DictationException(
+        'quota_exceeded',
+        'Gemini quota or rate limit reached (HTTP 429). Check your API quota.',
+      );
       for (final model in this.model == models.first ? models : [this.model]) {
+        if (requests >= 3) break;
         _checkCancelled();
         final body = jsonEncode({
           ...payload,
@@ -263,6 +302,7 @@ class GeminiDictationService {
             request.headers['x-goog-api-key'] = apiKey;
             request.body = body;
             audit('stream send');
+            requests++;
             final streamedResponse = await client
                 .send(request)
                 .timeout(requestTimeout);
@@ -317,13 +357,25 @@ class GeminiDictationService {
               }
               _checkCancelled();
               audit('stream complete');
-              final fullText = accumulated.toString();
-              if (fullText.isNotEmpty) {
-                return DictationGuardrails.sanitizeResponse(
-                  fullText,
-                  durationSec,
+              return DictationGuardrails.sanitizeResponse(
+                accumulated.toString(),
+                durationSec,
+              );
+            }
+            final responseBody = streamedResponse.stream.listen(null);
+            await responseBody.cancel();
+            if (streamedResponse.statusCode == 429) throw quotaError;
+            if (!live &&
+                (streamedResponse.statusCode == 503 ||
+                    streamedResponse.statusCode == 500)) {
+              if (retriedUnavailable || requests >= 3) {
+                throw const DictationException(
+                  'api_unavailable',
+                  'Gemini is temporarily unavailable. Try again later.',
                 );
               }
+              retriedUnavailable = true;
+              await waitForRetry(streamedResponse.headers);
             }
             if (live) {
               throw const DictationException(
@@ -333,18 +385,19 @@ class GeminiDictationService {
             }
           } catch (e) {
             _checkCancelled();
-            if (live) {
+            if (live || e is DictationException) {
               audit('stream failed ${e.runtimeType}');
               rethrow;
             }
             audit('stream failed ${e.runtimeType}; fallback to unary');
           }
         }
-        for (var attempt = 0; attempt < 2; attempt++) {
+        for (var attempt = 0; attempt < 2 && requests < 3; attempt++) {
           _checkCancelled();
           http.Response response;
           try {
             audit('unary attempt ${attempt + 1} send');
+            requests++;
             response = await client
                 .post(
                   Uri.https(
@@ -397,8 +450,7 @@ class GeminiDictationService {
             }
           }
           if (response.statusCode == 429) {
-            failure = 'Gemini quota or rate limit reached (HTTP 429). Check your API quota.';
-            break;
+            throw quotaError;
           }
           if (response.statusCode == 404) {
             failure ??=
@@ -406,11 +458,14 @@ class GeminiDictationService {
             break;
           }
           if (response.statusCode == 503 || response.statusCode == 500) {
-            failure ??=
-                'Gemini is temporarily unavailable (HTTP ${response.statusCode}).';
-            if (attempt == 0) {
-              await Future<void>.delayed(const Duration(milliseconds: 600));
+            if (retriedUnavailable || requests >= 3) {
+              throw DictationException(
+                'api_unavailable',
+                'Gemini is temporarily unavailable (HTTP ${response.statusCode}).',
+              );
             }
+            retriedUnavailable = true;
+            await waitForRetry(response.headers);
             continue;
           }
           if (response.statusCode == 400 ||

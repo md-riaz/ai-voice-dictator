@@ -426,7 +426,11 @@ class DesktopService {
   Future<void> copyTranscript(String text) =>
       Clipboard.setData(ClipboardData(text: normalizeWindowsLineEndings(text)));
 
-  Future<void> typeText(String text, int target) async {
+  Future<void> typeText(
+    String text,
+    int target, {
+    bool Function()? active,
+  }) async {
     if (text.isEmpty) throw StateError('No text to type.');
     final keyState = _user32
         .lookupFunction<Int16 Function(Int32), int Function(int)>(
@@ -443,10 +447,9 @@ class DesktopService {
     while (modifiersHeld() && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 30));
     }
+    if (active?.call() == false) return;
     if (modifiersHeld()) {
-      throw StateError(
-        'Release the shortcut keys. The transcript is on the clipboard.',
-      );
+      throw StateError('Release the shortcut keys to type the transcript.');
     }
     final send = _user32
         .lookupFunction<
@@ -461,7 +464,7 @@ class DesktopService {
     for (var offset = 0; offset < units.length;) {
       if (target == 0 || captureTarget() != target) {
         throw StateError(
-          'The target window changed. Text may be partially typed; the full transcript is on the clipboard.',
+          'The target window changed. Text may be partially typed.',
         );
       }
       var count = (units.length - offset).clamp(0, 128);
@@ -487,7 +490,7 @@ class DesktopService {
         }
         if (send(count * 2, inputs, sizeOf<_Input>()) != count * 2) {
           throw StateError(
-            'Windows could not type everything. Text may be partial; the full transcript is on the clipboard.',
+            'Windows could not type everything. Text may be partial.',
           );
         }
       } finally {
@@ -497,7 +500,12 @@ class DesktopService {
     }
   }
 
-  Future<void> paste(String text, int target) async {
+  Future<void> paste(
+    String text,
+    int target, {
+    bool restoreClipboard = false,
+    bool Function()? active,
+  }) async {
     if (text.isEmpty) throw StateError('No text to paste.');
     final keyState = _user32
         .lookupFunction<Int16 Function(Int32), int Function(int)>(
@@ -514,25 +522,46 @@ class DesktopService {
     while (modifiersHeld() && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 30));
     }
+    if (active?.call() == false) return;
     if (modifiersHeld()) {
-      throw StateError(
-        'Release the shortcut keys. The transcript is on the clipboard.',
-      );
+      throw StateError('Release the shortcut keys to paste the transcript.');
     }
     if (target == 0 || captureTarget() != target) {
-      throw StateError(
-        'The target window changed. The transcript is on the clipboard.',
-      );
+      throw StateError('The target window changed.');
     }
     try {
-      await copyTranscript(text);
+      if (restoreClipboard) {
+        final prepared = await _keyChannel.invokeMethod<bool>(
+          'preparePasteClipboard',
+          normalizeWindowsLineEndings(text),
+        );
+        if (prepared != true) throw const PasteNotDispatched();
+      } else {
+        await copyTranscript(text);
+      }
     } catch (_) {
       throw const PasteNotDispatched();
     }
+    try {
+      if (active?.call() == false) return;
+      _sendPaste(target);
+    } finally {
+      if (restoreClipboard) {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        for (var attempt = 0; attempt < 5; attempt++) {
+          if (await _keyChannel.invokeMethod<bool>('restorePasteClipboard') ==
+              true) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+    }
+  }
+
+  void _sendPaste(int target) {
     if (captureTarget() != target) {
-      throw StateError(
-        'The target window changed. The transcript is on the clipboard.',
-      );
+      throw StateError('The target window changed.');
     }
     final inputs = calloc<_Input>(4);
     try {
@@ -549,9 +578,7 @@ class DesktopService {
       final sent = send(4, inputs, sizeOf<_Input>());
       if (sent == 0) throw const PasteNotDispatched();
       if (sent != 4) {
-        throw StateError(
-          'Windows could not paste the transcript. It is on the clipboard.',
-        );
+        throw StateError('Windows could not paste the complete transcript.');
       }
     } finally {
       calloc.free(inputs);

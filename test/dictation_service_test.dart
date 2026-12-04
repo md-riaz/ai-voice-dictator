@@ -28,6 +28,8 @@ class FakeSettings implements SettingsStore {
   @override
   bool typeText() => false;
   @override
+  bool restoreClipboard() => false;
+  @override
   bool streamPreview() => false;
   @override
   Future<int> addHistory(
@@ -63,6 +65,7 @@ class FakeAudio implements AudioService {
   }) async {
     onData(Uint8List(1000 * 32));
   }
+
   @override
   Future<RecordedAudioResult?> stop() async =>
       RecordedAudioResult(file: file, durationMs: 1000);
@@ -98,7 +101,12 @@ class FakeDesktop implements DesktopService {
   @override
   Future<void> copyTranscript(String text) async => events.add('copy:$text');
   @override
-  Future<void> paste(String text, int target) async {
+  Future<void> paste(
+    String text,
+    int target, {
+    bool restoreClipboard = false,
+    bool Function()? active,
+  }) async {
     events.add('paste:$text:$target');
   }
 
