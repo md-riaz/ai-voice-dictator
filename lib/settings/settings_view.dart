@@ -162,28 +162,23 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   Future<void> _saveTarget(String value) async {
-    final language = value.trim();
-    if (language.isEmpty ||
-        language.length > 50 ||
-        !RegExp(r'^[a-zA-Z -]+$').hasMatch(language)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Use letters, spaces or hyphens, up to 50 characters.'),
-        ),
-      );
-      return;
-    }
     try {
-      await controller.setTarget(language);
+      await controller.setTarget(SettingsStore.validateTargetLanguage(value));
       if (mounted) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('Target language saved.')));
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not save target language.')),
+          SnackBar(
+            content: Text(
+              error is FormatException
+                  ? error.message
+                  : 'Could not save target language.',
+            ),
+          ),
         );
       }
     }
@@ -1066,6 +1061,10 @@ class _SettingsViewState extends State<SettingsView> {
                                             controller.setLiveTyping(value);
                                           }
                                         },
+                                      ),
+                                      const SizedBox(height: 8),
+                                      const Text(
+                                        'The translation shortcut always previews the source text and inserts the translation after you stop.',
                                       ),
                                       SwitchListTile(
                                         contentPadding: EdgeInsets.zero,

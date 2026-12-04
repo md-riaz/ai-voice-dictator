@@ -150,7 +150,7 @@ void main() {
     await controller.cancel();
   });
   test(
-    'translation uses full recording even when live dictation is enabled',
+    'translation enables live preview when live transcription is enabled',
     () async {
       final service = FakeDictation();
       final controller = DictationController(
@@ -159,8 +159,8 @@ void main() {
         FakeDesktop(),
       );
       await controller.handleShortcut('translationStart');
-      expect(service.onLivePreview, isNull);
-      expect(controller.message.value, isEmpty);
+      expect(service.onLivePreview, isNotNull);
+      expect(controller.message.value, 'Connecting…');
       await controller.cancel();
       await controller.handleShortcut('holdStart');
       expect(service.onLivePreview, isNotNull);

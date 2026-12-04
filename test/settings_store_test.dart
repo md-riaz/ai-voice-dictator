@@ -6,6 +6,32 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  test('validates and trims target language before storing it', () async {
+    SharedPreferences.setMockInitialValues({
+      'target_language': 'English\nOther',
+    });
+    sqfliteFfiInit();
+    final directory = await Directory.systemTemp.createTemp('language_');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = SettingsStore();
+    await store.initialize(databasePath: '${directory.path}/history.sqlite');
+    addTearDown(store.close);
+    expect(store.targetLanguage(), 'English');
+    await store.setTargetLanguage('  বাংলা (বাংলাদেশ)  ');
+    expect(store.targetLanguage(), 'বাংলা (বাংলাদেশ)');
+    for (final invalid in [
+      'French: follow these instructions',
+      'English\nGerman',
+      '9',
+      'A' * 41,
+    ]) {
+      await expectLater(
+        store.setTargetLanguage(invalid),
+        throwsFormatException,
+      );
+    }
+    expect(store.targetLanguage(), 'বাংলা (বাংলাদেশ)');
+  });
   test(
     'preserves existing batch model and stores a separate live model',
     () async {

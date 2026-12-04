@@ -336,7 +336,6 @@ void main() {
         return 'Hello';
       },
     );
-    service.onLivePreview = (_) => fail('translation must not stream');
     await service.start(translate: true);
     await service.finish();
     expect(settings.events, ['copy:Hello', 'history:Hello', 'paste:Hello:42']);
@@ -422,6 +421,49 @@ void main() {
         'paste:$text:42',
       ]);
     });
+  }
+
+  for (final translationFails in [false, true]) {
+    test(
+      'live translation forces preview and recovers from audio on failure $translationFails',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('dictation_test');
+        addTearDown(() => dir.delete(recursive: true));
+        final file = File('${dir.path}/audio.wav');
+        await file.writeAsBytes(List.filled(9000, 1));
+        final settings = FakeSettings()..liveTypingEnabled = true;
+        final preview = <String>[];
+        var audioRequests = 0;
+        final service = DictationService(
+          settings,
+          FakeAudio(file),
+          FakeDesktop(settings.events),
+          createLiveTransport: (_) => FakeLiveTransport(['Bonjour']),
+          formatTranscript: (text, {targetLanguage}) async {
+            expect(text, 'Bonjour');
+            expect(targetLanguage, 'English');
+            if (translationFails) throw TimeoutException('late');
+            return 'Hello.';
+          },
+          transcribe: (_, _, _, mode, target, _) async {
+            audioRequests++;
+            expect(mode, DictationLanguageMode.translate);
+            expect(target, 'English');
+            return 'Hello from audio.';
+          },
+        )..onLivePreview = preview.add;
+        await service.start(translate: true);
+        await service.finish();
+        expect(preview, ['Bonjour', 'Translating…']);
+        expect(audioRequests, translationFails ? 1 : 0);
+        final text = translationFails ? 'Hello from audio.' : 'Hello.';
+        expect(settings.events, [
+          'copy:$text',
+          'history:$text',
+          'paste:$text:42',
+        ]);
+      },
+    );
   }
 
   test(

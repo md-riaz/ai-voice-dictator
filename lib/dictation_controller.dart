@@ -191,7 +191,7 @@ class DictationController extends VeloraController {
         hud.value = HudState.preparing;
         await desktop.updateHud(hud.value.name, message.value, seconds.value);
         await desktop.showHud();
-        final liveEnabled = !translate && settings.streamPreview();
+        final liveEnabled = settings.streamPreview();
         dictation.onLivePreview = liveEnabled
             ? (text) {
                 if (_cancelRequested) return;

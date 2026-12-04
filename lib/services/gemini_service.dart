@@ -139,6 +139,9 @@ class GeminiDictationService {
 
   Future<String> formatTranscript(String raw, {String? targetLanguage}) async {
     final translating = targetLanguage != null;
+    if (targetLanguage != null) {
+      targetLanguage = SettingsStore.validateTargetLanguage(targetLanguage);
+    }
     final client =
         _client ??
         IOClient(HttpClient()..connectionTimeout = const Duration(seconds: 10));
@@ -242,12 +245,15 @@ class GeminiDictationService {
         'Enter a valid Gemini model ID in Setup.',
       );
     }
-    if (targetLanguage.length > 50 ||
-        !RegExp(r'^[a-zA-Z -]+$').hasMatch(targetLanguage)) {
-      throw const DictationException(
-        'invalid_language',
-        'Invalid translation language.',
-      );
+    if (mode == DictationLanguageMode.translate) {
+      try {
+        targetLanguage = SettingsStore.validateTargetLanguage(targetLanguage);
+      } on FormatException {
+        throw const DictationException(
+          'invalid_language',
+          'Invalid translation language.',
+        );
+      }
     }
     final length = await audioFile.length();
     audit('audio metadata');

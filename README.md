@@ -68,6 +68,8 @@ Audio processing automatically shortens detected low-energy pauses over 1.5 seco
 
 Setup offers live transcription through Gemini. Preview shows the transcript while you speak and inserts it after you stop. Live typing inserts each final segment as it arrives and saves the raw transcript in history. When formatting is enabled, Live typing copies the formatted version to the clipboard. In other applications, use the hands-free shortcut (Ctrl+Win+Space) to release the modifiers while typing. If live transcription fails, the app transcribes the temporary full recording. When typing already began, the recovery transcript goes to history and the clipboard. Cancelling stops delivery and deletes the temporary recording when capture ends.
 
+With live transcription enabled, the translation shortcut previews the source language and inserts the translation after you stop, even when Live typing is selected. If text translation fails, the batch model can translate the full recording.
+
 ### Recording and request limits
 
 Batch mode sends up to **12 MiB** of audio per recording, about **6.5 minutes** at 16 kHz, mono, 16-bit PCM. Live mode rotates its streaming connection before Gemini's 10-minute session limit. Recovery for a failed live session sends the full recording at stop. Recordings over 12 MiB use Gemini Files for the recovery upload. The app attempts to delete the uploaded audio after use, and Gemini expires any remaining upload after 48 hours.

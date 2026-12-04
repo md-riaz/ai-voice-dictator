@@ -43,20 +43,18 @@ class DictationService {
     this.audio,
     this.desktop, {
     Transcribe? transcribe,
-    FormatTranscript? formatTranscript,
+    this.formatTranscript,
     this.createLiveTransport,
     this.canPaste,
     this.playgroundActive,
     this.insertPlayground,
     this.passwordCheck,
-  }) : _transcribe = transcribe, // ignore: prefer_initializing_formals
-       _formatTranscript =
-           formatTranscript; // ignore: prefer_initializing_formals
+  }) : _transcribe = transcribe; // ignore: prefer_initializing_formals
   final SettingsStore settings;
   final AudioService audio;
   final DesktopService desktop;
   final Transcribe? _transcribe;
-  final FormatTranscript? _formatTranscript;
+  final FormatTranscript? formatTranscript;
   final LiveTranscribeService Function(void Function(String) onStatus)?
   createLiveTransport;
   final bool Function()? canPaste;
@@ -112,7 +110,7 @@ class DictationService {
       'Recording: setup checks complete ${startupClock.elapsedMilliseconds}ms',
     );
     _translate = translate;
-    final preview = translate ? null : onLivePreview;
+    final preview = onLivePreview;
     if (preview == null) {
       await audio.start(deviceId: settings.deviceId());
       await _checkCapture(generation);
@@ -141,7 +139,10 @@ class DictationService {
             customVocabulary: settings.liveVocabulary(),
             onStatus: update,
           );
-      final live = _LiveDictation(transport, typing: settings.liveTyping());
+      final live = _LiveDictation(
+        transport,
+        typing: !translate && settings.liveTyping(),
+      );
       transport.interim.listen(
         (partial) =>
             update(live.text.isEmpty ? partial : '${live.text} $partial'),
@@ -283,14 +284,21 @@ class DictationService {
       Duration? geminiRequest;
       var text = '';
       String? clipboardText;
+      var needsBatch = !liveComplete;
+      var requestLimit = 3;
+      final target = settings.targetLanguage();
       if (liveComplete) {
         text = live.text.trim();
-        if (settings.formatLive()) {
+        if (_translate || settings.formatLive()) {
           final requestClock = Stopwatch()..start();
-          onLivePreview?.call('Formatting…');
+          onLivePreview?.call(_translate ? 'Translating…' : 'Formatting…');
+          requestLimit--;
           try {
             final formatted =
-                await (_formatTranscript ?? service.formatTranscript)(text);
+                await (formatTranscript ?? service.formatTranscript)(
+                  text,
+                  targetLanguage: _translate ? target : null,
+                );
             _checkCancelled(generation);
             if (live.typing) {
               clipboardText = formatted;
@@ -299,11 +307,18 @@ class DictationService {
             }
           } catch (error) {
             _checkCancelled(generation);
-            audit('live formatting skipped (${error.runtimeType})');
+            if (_translate &&
+                error is DictationException &&
+                error.code == 'quota_exceeded') {
+              rethrow;
+            }
+            needsBatch = _translate;
+            audit('live text processing failed (${error.runtimeType})');
           }
           geminiRequest = requestClock.elapsed;
         }
-      } else {
+      }
+      if (needsBatch) {
         if (recording.file.lengthSync() <=
             GeminiDictationService.maxAudioBytes) {
           await shortenInternalPauses(recording.file);
@@ -317,7 +332,6 @@ class DictationService {
         _checkCancelled(generation);
         final requestClock = Stopwatch()..start();
         audit('full request start');
-        final target = settings.targetLanguage();
         final transcribe = _transcribe;
         text = transcribe != null
             ? await transcribe(
@@ -334,9 +348,10 @@ class DictationService {
                 mode: mode,
                 targetLanguage: target,
                 onChunk: onChunk,
+                requestLimit: requestLimit,
                 allowFileUpload: live != null,
               );
-        geminiRequest = requestClock.elapsed;
+        geminiRequest = (geminiRequest ?? Duration.zero) + requestClock.elapsed;
         audit('full request complete');
       }
       _checkCancelled(generation);

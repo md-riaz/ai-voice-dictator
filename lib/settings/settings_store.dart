@@ -307,9 +307,30 @@ class SettingsStore {
     );
   }
 
-  String targetLanguage() => _prefs.getString('target_language') ?? 'English';
+  static String validateTargetLanguage(String value) {
+    final language = value.trim();
+    if (language.length > 40 ||
+        !RegExp(r'^[\p{L}\p{M} ()-]+$', unicode: true).hasMatch(language) ||
+        !RegExp(r'\p{L}', unicode: true).hasMatch(language)) {
+      throw const FormatException(
+        'Use letters, spaces, hyphens or parentheses, up to 40 characters.',
+      );
+    }
+    return language;
+  }
+
+  String targetLanguage() {
+    try {
+      return validateTargetLanguage(
+        _prefs.getString('target_language') ?? 'English',
+      );
+    } on FormatException {
+      return 'English';
+    }
+  }
+
   Future<void> setTargetLanguage(String value) async {
-    await _prefs.setString('target_language', value);
+    await _prefs.setString('target_language', validateTargetLanguage(value));
   }
 
   String? deviceId() => _prefs.getString('device_id');
