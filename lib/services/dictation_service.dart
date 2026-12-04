@@ -402,7 +402,7 @@ class DictationService {
         _checkCancelled(generation);
       }
       if (liveComplete && live.typing && !live.deliveryFailed) return;
-      if (live?.deliveryAttempted == true) {
+      if (live?.deliveryAttempted == true || live?.deliveryFailed == true) {
         final copied = await saveClipboard();
         _checkCancelled(generation);
         throw StateError(

@@ -102,8 +102,9 @@ class FailingHistorySettings extends FakeSettings {
 class FakeDesktop implements DesktopService {
   FakeDesktop(this.events);
   final List<String> events;
+  int target = 42;
   @override
-  int captureTarget() => 42;
+  int captureTarget() => target;
   bool copyFails = false;
   bool typingFails = false;
   @override
@@ -465,6 +466,26 @@ void main() {
       },
     );
   }
+
+  test('does not insert live typing into a different window at stop', () async {
+    final dir = await Directory.systemTemp.createTemp('dictation_test');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/audio.wav');
+    await file.writeAsBytes(List.filled(9000, 1));
+    final settings = FakeSettings()..liveTypingEnabled = true;
+    final desktop = FakeDesktop(settings.events);
+    final service = DictationService(
+      settings,
+      FakeAudio(file),
+      desktop,
+      createLiveTransport: (_) => FakeLiveTransport(['hello']),
+      formatTranscript: (_, {targetLanguage}) async => 'Hello.',
+    )..onLivePreview = (_) {};
+    await service.start();
+    desktop.target = 43;
+    await expectLater(service.finish(), throwsStateError);
+    expect(settings.events, ['copy:Hello.', 'history:hello']);
+  });
 
   test(
     'retains the full recovered transcript when live typing and clipboard fail',
