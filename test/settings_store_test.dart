@@ -6,6 +6,53 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  test('validates and trims target language before storing it', () async {
+    SharedPreferences.setMockInitialValues({
+      'target_language': 'English\nOther',
+    });
+    sqfliteFfiInit();
+    final directory = await Directory.systemTemp.createTemp('language_');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = SettingsStore();
+    await store.initialize(databasePath: '${directory.path}/history.sqlite');
+    addTearDown(store.close);
+    expect(store.targetLanguage(), 'English');
+    await store.setTargetLanguage('  বাংলা (বাংলাদেশ)  ');
+    expect(store.targetLanguage(), 'বাংলা (বাংলাদেশ)');
+    for (final invalid in [
+      'French: follow these instructions',
+      'English\nGerman',
+      '9',
+      'A' * 41,
+    ]) {
+      await expectLater(
+        store.setTargetLanguage(invalid),
+        throwsFormatException,
+      );
+    }
+    expect(store.targetLanguage(), 'বাংলা (বাংলাদেশ)');
+  });
+  test(
+    'preserves existing batch model and stores a separate live model',
+    () async {
+      SharedPreferences.setMockInitialValues({'gemini_model': 'gemini-old'});
+      sqfliteFfiInit();
+      final directory = await Directory.systemTemp.createTemp('models_');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = SettingsStore();
+      await store.initialize(databasePath: '${directory.path}/history.sqlite');
+      addTearDown(store.close);
+      expect(store.model(), 'gemini-old');
+      expect(store.liveModel(), SettingsStore.defaultLiveModel);
+      await expectLater(
+        store.setLiveModel('models/gemini-custom'),
+        throwsFormatException,
+      );
+      await store.setLiveModel('gemini-custom');
+      expect(store.liveModel(), 'gemini-custom');
+      expect(store.model(), 'gemini-old');
+    },
+  );
   test(
     'migrates legacy history and aggregates measured audio separately',
     () async {
@@ -24,7 +71,7 @@ void main() {
         ),
       );
       await db.insert('history', {
-        'text': 'old',
+        'text': ' old\u00a0entry\t\n',
         'created_at': DateTime.now().millisecondsSinceEpoch,
         'duration_ms': 1000,
       });
@@ -53,6 +100,8 @@ void main() {
       final stats = await store.stats();
       expect(stats.measuredSessions, 1);
       expect(stats.totalSessions, 2);
+      expect(stats.totalWords, 3);
+      expect(stats.days.last.words, 3);
       expect(stats.submittedAudio.inMicroseconds, 2345678);
       expect(stats.capturedAudio.inMicroseconds, 4123456);
       await store.close();
@@ -215,6 +264,8 @@ void main() {
     final reopened = SettingsStore();
     await reopened.initialize(databasePath: inMemoryDatabasePath);
     expect(reopened.systemPrompt(), 'Write technical words in English.');
+    await store.setSystemPrompt('  ${'x' * 5000}\n');
+    expect(store.systemPrompt(), 'x' * 5000);
     await expectLater(store.setSystemPrompt('x' * 5001), throwsFormatException);
     await store.setSystemPrompt(null);
     expect(store.systemPrompt(), isNull);
@@ -269,7 +320,7 @@ void main() {
     },
   );
   test(
-    'retention is opt-in and deletes expired entries on next save',
+    'retention is opt-in and deletes expired entries as soon as it changes',
     () async {
       SharedPreferences.setMockInitialValues({});
       sqfliteFfiInit();
@@ -289,7 +340,11 @@ void main() {
       });
       await store.addHistory('keep all', const Duration(seconds: 1));
       expect((await store.history()).length, 2);
-      await store.setHistoryRetention(30);
+      final saving = store.setHistoryRetention(30);
+      expect(store.historyRetention(), 0);
+      await saving;
+      expect(store.historyRetention(), 30);
+      expect((await store.history()).single.text, 'keep all');
       await expectLater(store.setHistoryRetention(-1), throwsFormatException);
       await store.addHistory('new', const Duration(seconds: 1));
       expect((await store.history()).map((entry) => entry.text), [

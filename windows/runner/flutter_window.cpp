@@ -1,6 +1,7 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <cstring>
 #include <cmath>
 #include <cassert>
 #include <algorithm>
@@ -34,6 +35,9 @@ bool hold_started = false, translating = false, chord_used = false, recording = 
 bool swallowed_key = false;
 constexpr UINT_PTR kHoldTimer = 102;
 constexpr UINT_PTR kHudTimer = 103;
+std::wstring previous_clipboard_text;
+DWORD paste_clipboard_sequence = 0;
+bool clipboard_was_empty = false;
 
 constexpr bool MatchesChord(unsigned pressed, unsigned chord) { return pressed == chord; }
 static_assert(MatchesChord(kCtrl | kWin, kCtrl | kWin));
@@ -153,6 +157,74 @@ std::wstring Wide(const std::string& text) {
   return out;
 }
 
+bool WriteClipboardText(const std::wstring& text) {
+  const auto bytes = (text.size() + 1) * sizeof(wchar_t);
+  HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, bytes);
+  if (!data) return false;
+  auto* output = GlobalLock(data);
+  if (!output) {
+    GlobalFree(data);
+    return false;
+  }
+  std::memcpy(output, text.c_str(), bytes);
+  GlobalUnlock(data);
+  if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, data)) return true;
+  GlobalFree(data);
+  return false;
+}
+
+bool RestorePasteClipboard() {
+  if (paste_clipboard_sequence &&
+      GetClipboardSequenceNumber() == paste_clipboard_sequence) {
+    if (!OpenClipboard(key_window)) return false;
+    bool restored = true;
+    if (GetClipboardSequenceNumber() == paste_clipboard_sequence) {
+      restored = clipboard_was_empty ? EmptyClipboard()
+                                     : WriteClipboardText(previous_clipboard_text);
+    }
+    CloseClipboard();
+    if (!restored) return false;
+  }
+  paste_clipboard_sequence = 0;
+  previous_clipboard_text.clear();
+  return true;
+}
+
+bool PreparePasteClipboard(const std::wstring& text) {
+  if (!RestorePasteClipboard() || !OpenClipboard(key_window)) return false;
+  bool plain_text = true;
+  UINT format = 0;
+  while ((format = EnumClipboardFormats(format)) != 0) {
+    if (format != CF_UNICODETEXT && format != CF_TEXT &&
+        format != CF_OEMTEXT && format != CF_LOCALE) {
+      plain_text = false;
+      break;
+    }
+  }
+  const bool empty = plain_text && CountClipboardFormats() == 0;
+  HANDLE data = plain_text && !empty ? GetClipboardData(CF_UNICODETEXT) : nullptr;
+  const auto* original = data ? static_cast<const wchar_t*>(GlobalLock(data)) : nullptr;
+  if (original) {
+    const auto size = GlobalSize(data) / sizeof(wchar_t);
+    const auto* end = std::find(original, original + size, L'\0');
+    if (end == original + size) {
+      plain_text = false;
+    } else {
+      previous_clipboard_text.assign(original, end);
+    }
+    GlobalUnlock(data);
+  }
+  const bool prepared = plain_text && (empty || original) && WriteClipboardText(text);
+  if (prepared) {
+    paste_clipboard_sequence = GetClipboardSequenceNumber();
+    clipboard_was_empty = empty;
+  } else {
+    previous_clipboard_text.clear();
+  }
+  CloseClipboard();
+  return prepared;
+}
+
 LRESULT CALLBACK HudProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   if (message == WM_ERASEBKGND) return 1;
   if (message == WM_TIMER && wparam == kHudTimer) {
@@ -214,7 +286,20 @@ LRESULT CALLBACK HudProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) 
                             CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     HGDIOBJ oldFont = SelectObject(dc, font);
     RECT text = {55, 8, bounds.right - 16, bounds.bottom - 8};
-    DrawTextW(dc, hud_text.c_str(), -1, &text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    std::wstring display = hud_text;
+    if (hud_listening) {
+      auto fits = [&]() {
+        SIZE size = {};
+        return GetTextExtentPoint32W(dc, display.c_str(), static_cast<int>(display.size()), &size) &&
+               size.cx <= text.right - text.left;
+      };
+      for (size_t start = 0; start < hud_text.size() && !fits();) {
+        ++start;
+        if (start < hud_text.size() && IS_LOW_SURROGATE(hud_text[start])) ++start;
+        display = L"\x2026" + hud_text.substr(start);
+      }
+    }
+    DrawTextW(dc, display.c_str(), -1, &text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(dc, oldFont); DeleteObject(font);
     if (buffer) {
       BitBlt(window_dc, 0, 0, bounds.right, bounds.bottom, buffer_dc, 0, 0, SRCCOPY);
@@ -293,7 +378,8 @@ LRESULT CALLBACK KeyboardHook(int code, WPARAM message, LPARAM data) {
   const bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
   if (!down && !up) return CallNextHookEx(hook, code, message, data);
   const auto key = event->vkCode;
-  if (key == VK_ESCAPE && down && (recording || (hud_window && IsWindowVisible(hud_window)))) {
+  if (key == VK_ESCAPE && down &&
+      (recording || (hud_preparing && hud_window && IsWindowVisible(hud_window)))) {
     KillTimer(key_window, kHoldTimer);
     hold_started = false;
     chord_used = true;
@@ -389,6 +475,11 @@ bool FlutterWindow::OnCreate() {
       const auto* value = std::get_if<bool>(call.arguments());
       recording = value && *value;
       result->Success();
+    } else if (call.method_name() == "preparePasteClipboard") {
+      const auto* text = std::get_if<std::string>(call.arguments());
+      result->Success(flutter::EncodableValue(text && PreparePasteClipboard(Wide(*text))));
+    } else if (call.method_name() == "restorePasteClipboard") {
+      result->Success(flutter::EncodableValue(RestorePasteClipboard()));
     } else if (call.method_name() == "available") {
       result->Success(flutter::EncodableValue(hook != nullptr));
     } else if (call.method_name() == "configureShortcuts") {
@@ -459,11 +550,11 @@ bool FlutterWindow::OnCreate() {
         hud_success = s && *s == "success";
         hud_writing = s && *s == "writing";
         if (s && *s == "preparing") {
-          hud_text = L"Preparing..."; hud_color = RGB(79, 70, 229);
+          hud_text = m && !m->empty() ? Wide(*m) : L"Please wait before speaking\x2026"; hud_color = RGB(79, 70, 229);
         } else if (s && *s == "listening") {
-          hud_text = m && !m->empty() ? Wide(*m) : L"Listening...  " + std::to_wstring(n ? *n / 60 : 0) + L":" + ((n && *n % 60 >= 10) ? L"" : L"0") + std::to_wstring(n ? *n % 60 : 0);
+          hud_text = m && !m->empty() ? Wide(*m) : L"Speak now  " + std::to_wstring(n ? *n / 60 : 0) + L":" + ((n && *n % 60 >= 10) ? L"" : L"0") + std::to_wstring(n ? *n % 60 : 0);
           hud_color = RGB(79, 70, 229);
-        } else if (s && *s == "writing") { hud_text = m && !m->empty() ? Wide(*m) : L"Turning speech into text..."; hud_color = RGB(79, 70, 229); }
+        } else if (s && *s == "writing") { hud_text = m && !m->empty() ? Wide(*m) : L"Turning speech into text\x2026"; hud_color = RGB(79, 70, 229); }
         else if (s && *s == "success") { hud_text = m && !m->empty() ? Wide(*m) : L"Done"; hud_color = RGB(16, 185, 129); }
         else if (s && *s == "error") { hud_text = m && !m->empty() ? Wide(*m) : L"Error occurred"; hud_color = RGB(245, 158, 11); }
         UpdateHudAnimation();
@@ -483,6 +574,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  RestorePasteClipboard();
   KillTimer(key_window, kHoldTimer);
   if (hook) UnhookWindowsHookEx(hook);
   hook = nullptr;

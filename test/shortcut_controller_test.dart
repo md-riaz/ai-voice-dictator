@@ -13,6 +13,16 @@ class SlowDictation extends FakeDictation {
   Future<void> start({bool translate = false}) => ready.future;
 }
 
+class SlowFinish extends FakeDictation {
+  final done = Completer<void>();
+
+  @override
+  Future<void> finish({void Function(String)? onChunk}) => done.future;
+
+  @override
+  void cancelProcessing() => events.add('cancelProcessing');
+}
+
 class FakeDictation implements DictationService {
   @override
   void Function(String)? onLivePreview;
@@ -27,6 +37,8 @@ class FakeDictation implements DictationService {
       events.add('finish');
   @override
   Future<void> cancel() async => events.add('cancel');
+  @override
+  void cancelProcessing() => events.add('cancelProcessing');
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -64,8 +76,83 @@ class LiveSettings extends FakeSettings {
 }
 
 void main() {
+  testWidgets('Escape reaches cancellation while a native stop is pending', (
+    tester,
+  ) async {
+    final service = SlowFinish();
+    final controller = DictationController(
+      service,
+      FakeSettings(),
+      FakeDesktop(),
+    );
+    final desktop = DesktopService(
+      onHotkey: () {},
+      onTranslate: () {},
+      onSettings: () {},
+      onSettingsClosed: () {},
+      onPause: () => false,
+      onSuspend: () {},
+      onResume: () {},
+      onExit: () {},
+      onKeyEvent: controller.dispatchShortcut,
+    );
+    desktop.onKeyEvent!('holdStart');
+    await tester.pump();
+    desktop.onKeyEvent!('holdStop');
+    await tester.pump();
+    expect(controller.processing, isTrue);
+    desktop.onKeyEvent!('cancel');
+    await tester.pump();
+    expect(service.events, ['start', 'cancelProcessing']);
+    service.done.complete();
+    await tester.pump();
+    expect(controller.processing, isFalse);
+  });
+
+  testWidgets('a stalled start times out and returns the controller to idle', (
+    tester,
+  ) async {
+    final service = SlowDictation();
+    final controller = DictationController(
+      service,
+      FakeSettings(),
+      FakeDesktop(),
+    );
+    final started = controller.toggle();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 10));
+    await started;
+    expect(controller.hud.value, HudState.error);
+    expect(controller.recording.value, isFalse);
+    expect(service.events, ['cancelProcessing']);
+    await controller.cancel();
+  });
+
+  testWidgets('a stalled finish times out and accepts a new recording', (
+    tester,
+  ) async {
+    final service = SlowFinish();
+    final controller = DictationController(
+      service,
+      FakeSettings(),
+      FakeDesktop(),
+    );
+    await controller.toggle();
+    final finished = controller.toggle();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 45));
+    expect(controller.processing, isTrue);
+    await tester.pump(const Duration(seconds: 150));
+    await finished;
+    expect(controller.hud.value, HudState.error);
+    expect(controller.processing, isFalse);
+    expect(service.events, ['start', 'cancelProcessing']);
+    await controller.toggle();
+    expect(controller.recording.value, isTrue);
+    await controller.cancel();
+  });
   test(
-    'translation uses full recording even when live dictation is enabled',
+    'translation enables live preview when live transcription is enabled',
     () async {
       final service = FakeDictation();
       final controller = DictationController(
@@ -74,8 +161,8 @@ void main() {
         FakeDesktop(),
       );
       await controller.handleShortcut('translationStart');
-      expect(service.onLivePreview, isNull);
-      expect(controller.message.value, isEmpty);
+      expect(service.onLivePreview, isNotNull);
+      expect(controller.message.value, 'Connecting…');
       await controller.cancel();
       await controller.handleShortcut('holdStart');
       expect(service.onLivePreview, isNotNull);

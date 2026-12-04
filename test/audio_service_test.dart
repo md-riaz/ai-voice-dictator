@@ -32,6 +32,28 @@ Uint8List wav({bool silent = false}) {
 }
 
 void main() {
+  test('finalizes a live WAV past the inline request limit in place', () async {
+    final directory = await Directory.systemTemp.createTemp('live_wav_');
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File('${directory.path}/audio.wav');
+    const duration = Duration(minutes: 11);
+    final pcmLength = duration.inSeconds * 32000;
+    final handle = await file.open(mode: FileMode.write);
+    await handle.truncate(44 + pcmLength);
+    await handle.setPosition(44);
+    await handle.writeByte(42);
+    await handle.close();
+
+    await finalizePcmWav(file, pcmLength);
+
+    expect(await normalizedWavDuration(file), duration);
+    final input = await file.open();
+    expect(await input.length(), pcmLength + 44);
+    await input.setPosition(44);
+    expect(await input.readByte(), 42);
+    await input.close();
+  });
+
   test(
     'debug copy retains original audio after source is changed or deleted',
     () async {

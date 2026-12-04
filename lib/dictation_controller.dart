@@ -1,11 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:velora/velora.dart';
 
 import 'guardrails.dart';
 import 'services/desktop_service.dart';
 import 'services/dictation_service.dart';
+import 'services/gemini_service.dart';
+import 'services/live_transcribe_service.dart';
 import 'settings/settings_store.dart';
 import 'ui/floating_hud.dart';
 
@@ -27,6 +30,7 @@ class DictationController extends VeloraController {
   bool _suspended = false;
   bool _resumePending = false;
   Future<void>? _suspendCleanup;
+  Future<void> _keyEvents = Future.value();
   Completer<void>? _operationDone;
   bool _listening = false;
   bool processing = false;
@@ -45,6 +49,16 @@ class DictationController extends VeloraController {
 
   bool get _settingsBlocksShortcut =>
       settingsVisible.value && desktop.isAppForeground() && !playgroundFocused;
+
+  void dispatchShortcut(String event) {
+    if (event == 'cancel' && processing) {
+      unawaited(handleShortcut(event).catchError((Object error) {}));
+    } else if (!processing) {
+      _keyEvents = _keyEvents
+          .then((_) => handleShortcut(event))
+          .catchError((Object error) {});
+    }
+  }
 
   Future<void> handleShortcut(String event) async {
     if (_closing || _suspended) return;
@@ -96,7 +110,10 @@ class DictationController extends VeloraController {
     _resumePending = false;
     final existing = _suspendCleanup;
     if (existing != null) return existing;
-    final cleanup = _cancelForSuspend();
+    final cleanup = _cancelForSuspend().timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {},
+    );
     _suspendCleanup = cleanup;
     try {
       await cleanup;
@@ -107,8 +124,16 @@ class DictationController extends VeloraController {
   }
 
   Future<void> _cancelForSuspend() async {
+    final operation = _operationDone;
     if (_busy && !processing) await _operationDone?.future;
+    if (!_suspended ||
+        (operation != null &&
+            _operationDone != null &&
+            operation != _operationDone)) {
+      return;
+    }
     await cancel();
+    if (processing) await operation?.future;
   }
 
   void handleResume() {
@@ -121,11 +146,10 @@ class DictationController extends VeloraController {
 
   Future<void> cancel() async {
     if (processing) {
+      if (_cancelRequested) return;
       _cancelRequested = true;
       dictation.cancelProcessing();
       await desktop.hideHud();
-      await _operationDone?.future;
-      await desktop.setRecording(false);
       return;
     }
     if (!_listening) {
@@ -139,7 +163,7 @@ class DictationController extends VeloraController {
     _timer?.cancel();
     _levelTimer?.cancel();
     try {
-      await dictation.cancel();
+      await dictation.cancel().timeout(const Duration(seconds: 10));
     } catch (_) {
       // A cancelled recording can be too short to normalize.
     } finally {
@@ -167,14 +191,16 @@ class DictationController extends VeloraController {
         hud.value = HudState.preparing;
         await desktop.updateHud(hud.value.name, message.value, seconds.value);
         await desktop.showHud();
-        final liveEnabled = !translate && settings.streamPreview();
+        final liveEnabled = settings.streamPreview();
         dictation.onLivePreview = liveEnabled
             ? (text) {
-                if (!_listening) return;
+                if (_cancelRequested) return;
                 final display = text.trim().replaceAll(RegExp(r'\s+'), ' ');
-                message.value = display.length > 38
-                    ? '…${display.substring(display.length - 35)}'
+                final characters = display.characters;
+                message.value = characters.length > 96
+                    ? '…${characters.takeLast(95)}'
                     : display;
+                if (!_listening && !processing) return;
                 unawaited(
                   desktop.updateHud(
                     hud.value.name,
@@ -184,7 +210,18 @@ class DictationController extends VeloraController {
                 );
               }
             : null;
-        await dictation.start(translate: translate);
+        await dictation
+            .start(translate: translate)
+            .timeout(
+              const Duration(seconds: 10),
+              onTimeout: () {
+                dictation.cancelProcessing();
+                throw const DictationException(
+                  'start_timeout',
+                  'The microphone did not start in time. Try again.',
+                );
+              },
+            );
         if (_cancelRequested) {
           await dictation.cancel();
           await desktop.setRecording(false);
@@ -195,7 +232,9 @@ class DictationController extends VeloraController {
         recording.value = true;
         await desktop.setRecording(true);
         hud.value = HudState.listening;
-        if (liveEnabled) message.value = 'Live: waiting for speech';
+        if (liveEnabled && message.value.isEmpty) {
+          message.value = LiveTranscribeService.connecting;
+        }
         await desktop.updateHud(hud.value.name, message.value, seconds.value);
         _levelTimer = Timer.periodic(const Duration(milliseconds: 120), (
           _,
@@ -232,9 +271,20 @@ class DictationController extends VeloraController {
             ? 'Finishing transcription…'
             : '';
         await desktop.updateHud(hud.value.name, message.value, seconds.value);
-        await dictation.finish();
-        if (_cancelRequested) return;
+        await dictation.finish().timeout(
+          // Allow each generation attempt, one retry delay, and a Files upload.
+          geminiRequestTimeout(seconds.value + 2) * (geminiMaxRequests + 2) +
+              const Duration(seconds: 45),
+          onTimeout: () {
+            dictation.cancelProcessing();
+            throw const DictationException(
+              'finish_timeout',
+              'Dictation took too long. Try again.',
+            );
+          },
+        );
         await desktop.setRecording(false);
+        if (_cancelRequested) return;
         if (dictation.historySaveFailed) {
           hud.value = HudState.error;
           message.value = 'Text sent, but history could not be saved.';

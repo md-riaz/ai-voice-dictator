@@ -21,24 +21,35 @@ Future<File> preserveDebugRecording(
     p.join(temporaryDirectory.path, 'ai_voice_dictator_debug_audio'),
   );
   await directory.create(recursive: true);
-  return file.copy(p.join(directory.path, p.basename(file.path)));
+  final copy = await file.copy(p.join(directory.path, 'latest.wav'));
+  await for (final entry in directory.list(followLinks: false)) {
+    if (entry is File &&
+        RegExp(r'^dictation_\d+\.wav$').hasMatch(p.basename(entry.path))) {
+      await entry.delete();
+    }
+  }
+  return copy;
 }
 
 Future<Duration> normalizedWavDuration(File file) async {
-  final bytes = await file.readAsBytes();
-  final data = ByteData.sublistView(bytes);
-  final channels = data.getUint16(22, Endian.little);
-  final rate = data.getUint32(24, Endian.little);
-  final sampleBytes = data.getUint32(40, Endian.little);
-  if (channels == 0 ||
-      rate == 0 ||
-      sampleBytes > bytes.length - 44 ||
-      sampleBytes % (channels * 2) != 0) {
-    throw const FormatException('Invalid normalized WAV');
+  final handle = await file.open();
+  try {
+    final data = ByteData.sublistView(await handle.read(44));
+    final channels = data.getUint16(22, Endian.little);
+    final rate = data.getUint32(24, Endian.little);
+    final sampleBytes = data.getUint32(40, Endian.little);
+    if (channels == 0 ||
+        rate == 0 ||
+        sampleBytes > await handle.length() - 44 ||
+        sampleBytes % (channels * 2) != 0) {
+      throw const FormatException('Invalid normalized WAV');
+    }
+    return Duration(
+      microseconds: ((sampleBytes ~/ (channels * 2)) * 1000000 / rate).round(),
+    );
+  } finally {
+    await handle.close();
   }
-  return Duration(
-    microseconds: ((sampleBytes ~/ (channels * 2)) * 1000000 / rate).round(),
-  );
 }
 
 /// Preserves the recorder's negotiated 16-bit PCM sample rate and channels.
@@ -219,10 +230,14 @@ class RecordedAudioResult {
 }
 
 class AudioService {
-  final AudioRecorder _recorder = AudioRecorder();
+  AudioRecorder _recorder = AudioRecorder();
   final Stopwatch _clock = Stopwatch();
   String? _path;
+  bool _starting = false;
+  int _pcmBytes = 0;
+  Future<RecordedAudioResult?>? _stopOperation;
   IOSink? _pcmSink;
+  StreamSubscription<Uint8List>? _pcmSubscription;
   Completer<void>? _streamDone;
   Object? _streamError;
 
@@ -240,13 +255,31 @@ class AudioService {
     String? deviceId,
     void Function(Uint8List)? onAudio,
   }) async {
-    if (_path != null) throw StateError('A recording is already active.');
-    if (!await _recorder.hasPermission()) {
+    if (_starting || _path != null) {
+      throw StateError('A recording is already active.');
+    }
+    _starting = true;
+    try {
+      await _beginCapture(deviceId, onAudio);
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> _beginCapture(
+    String? deviceId,
+    void Function(Uint8List)? onAudio,
+  ) async {
+    final recorder = _recorder;
+    if (!await _awaitRecorder(recorder, recorder.hasPermission())) {
       throw Exception('Microphone permission denied.');
     }
     InputDevice? device;
     if (deviceId != null && deviceId.isNotEmpty) {
-      final devices = await listDevices();
+      final devices = await _awaitRecorder(
+        recorder,
+        recorder.listInputDevices(),
+      );
       device = devices.where((item) => item.id == deviceId).firstOrNull;
       if (device == null) {
         throw Exception('The selected microphone is unavailable.');
@@ -262,31 +295,42 @@ class AudioService {
     _path = file.path;
     try {
       if (onAudio == null) {
-        await _recorder.start(
-          RecordConfig(
-            encoder: AudioEncoder.wav,
-            sampleRate: 16000,
-            numChannels: 1,
-            device: device,
+        await _awaitRecorder(
+          recorder,
+          recorder.start(
+            RecordConfig(
+              encoder: AudioEncoder.wav,
+              sampleRate: 16000,
+              numChannels: 1,
+              device: device,
+            ),
+            path: file.path,
           ),
-          path: file.path,
+          staleOutput: file,
         );
       } else {
         _pcmSink = file.openWrite();
+        _pcmSink!.add(Uint8List(44));
+        _pcmBytes = 0;
         final streamDone = Completer<void>();
         _streamDone = streamDone;
         _streamError = null;
-        final stream = await _recorder.startStream(
-          RecordConfig(
-            encoder: AudioEncoder.pcm16bits,
-            sampleRate: 16000,
-            numChannels: 1,
-            device: device,
+        final stream = await _awaitRecorder(
+          recorder,
+          recorder.startStream(
+            RecordConfig(
+              encoder: AudioEncoder.pcm16bits,
+              sampleRate: 16000,
+              numChannels: 1,
+              device: device,
+            ),
           ),
+          staleOutput: file,
         );
-        stream.listen(
+        _pcmSubscription = stream.listen(
           (bytes) {
             _pcmSink?.add(bytes);
+            _pcmBytes += bytes.length;
             onAudio(bytes);
           },
           onError: (Object error) {
@@ -301,38 +345,83 @@ class AudioService {
         ..reset()
         ..start();
     } catch (_) {
-      await _pcmSink?.close();
-      _pcmSink = null;
-      _streamDone = null;
-      _path = null;
-      if (await file.exists()) await file.delete();
+      try {
+        await _closePcm();
+      } finally {
+        _path = null;
+        if (await file.exists()) await file.delete();
+      }
       rethrow;
     }
   }
 
-  Future<RecordedAudioResult?> stop() async {
+  Future<T> _awaitRecorder<T>(
+    AudioRecorder recorder,
+    Future<T> operation, {
+    File? staleOutput,
+  }) => operation.timeout(
+    const Duration(seconds: 5),
+    onTimeout: () {
+      if (identical(recorder, _recorder)) _recorder = AudioRecorder();
+      unawaited(
+        () async {
+          try {
+            await recorder.dispose();
+          } finally {
+            if (staleOutput != null && await staleOutput.exists()) {
+              await staleOutput.delete();
+            }
+          }
+        }().catchError((Object error) {}),
+      );
+      throw const DictationException(
+        'microphone_timeout',
+        'The microphone did not respond. Try again.',
+      );
+    },
+  );
+
+  Future<void> _closePcm() async {
+    final subscription = _pcmSubscription;
+    final sink = _pcmSink;
+    _pcmSubscription = null;
+    _pcmSink = null;
+    _streamDone = null;
+    try {
+      await subscription?.cancel();
+    } finally {
+      await sink?.close();
+    }
+  }
+
+  Future<RecordedAudioResult?> stop() =>
+      _stopOperation ??= _stop().whenComplete(() => _stopOperation = null);
+
+  Future<RecordedAudioResult?> _stop() async {
     final originalPath = _path;
     if (originalPath == null) return null;
     _clock.stop();
     final duration = _clock.elapsedMilliseconds;
     try {
-      final recordedPath = await _recorder.stop();
-      var path = recordedPath;
+      final recorder = _recorder;
+      final recordedPath = await _awaitRecorder(
+        recorder,
+        recorder.stop(),
+        staleOutput: File(originalPath),
+      );
+      final path = recordedPath;
       if (_streamDone != null) {
-        await _streamDone!.future;
-        await _pcmSink?.close();
-        _pcmSink = null;
+        await _streamDone!.future.timeout(const Duration(seconds: 5));
+        await _closePcm();
         if (_streamError != null) throw StateError('Microphone stream failed.');
         final file = File(originalPath);
-        if (await file.length() + 44 > 12 * 1024 * 1024) {
-          throw const DictationException(
-            'audio_too_large',
-            'Recording exceeds the 12 MiB inline audio limit.',
-          );
-        }
-        final pcm = await file.readAsBytes();
-        await file.writeAsBytes(pcmToWav(pcm), flush: true);
-        path = originalPath;
+        await finalizePcmWav(file, _pcmBytes);
+        DictationGuardrails.validateAudio(file, duration);
+        return RecordedAudioResult(
+          file: file,
+          durationMs: duration,
+          capturedAudio: Duration(microseconds: _pcmBytes * 1000000 ~/ 32000),
+        );
       }
       if (path == null) {
         final file = File(originalPath);
@@ -342,11 +431,7 @@ class AudioService {
       final file = File(path);
       if (kDebugMode) {
         try {
-          final copy = await preserveDebugRecording(
-            file,
-            await getTemporaryDirectory(),
-          );
-          debugPrint('Debug audio saved: ${copy.path}');
+          await preserveDebugRecording(file, await getTemporaryDirectory());
         } catch (error) {
           debugPrint('Could not save debug audio: ${error.runtimeType}');
         }
@@ -360,38 +445,58 @@ class AudioService {
         submittedAudio: metrics.submitted,
       );
     } catch (_) {
-      await _pcmSink?.close();
-      _pcmSink = null;
-      final file = File(originalPath);
-      if (await file.exists()) await file.delete();
+      try {
+        await _closePcm();
+      } finally {
+        final file = File(originalPath);
+        if (await file.exists()) await file.delete();
+      }
       rethrow;
     } finally {
       _path = null;
-      _streamDone = null;
-      _pcmSink = null;
     }
   }
 
   Future<void> dispose() async {
     final path = _path;
     try {
-      await _recorder.dispose();
-      await _pcmSink?.close();
+      await _recorder.dispose().timeout(const Duration(seconds: 5));
     } finally {
-      _path = null;
-      if (path != null) {
-        final file = File(path);
-        if (await file.exists()) await file.delete();
+      try {
+        await _closePcm();
+      } finally {
+        _path = null;
+        if (path != null) {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        }
       }
     }
   }
 }
 
 Uint8List pcmToWav(Uint8List pcm) {
-  final wav = Uint8List(44 + pcm.length);
+  return Uint8List(44 + pcm.length)
+    ..setRange(0, 44, _pcmWavHeader(pcm.length))
+    ..setRange(44, 44 + pcm.length, pcm);
+}
+
+@visibleForTesting
+Future<void> finalizePcmWav(File file, int pcmBytes) async {
+  final wav = await file.open(mode: FileMode.append);
+  try {
+    await wav.setPosition(0);
+    await wav.writeFrom(_pcmWavHeader(pcmBytes));
+  } finally {
+    await wav.close();
+  }
+}
+
+Uint8List _pcmWavHeader(int pcmLength) {
+  final wav = Uint8List(44);
   final header = ByteData.sublistView(wav);
   wav.setRange(0, 4, 'RIFF'.codeUnits);
-  header.setUint32(4, 36 + pcm.length, Endian.little);
+  header.setUint32(4, 36 + pcmLength, Endian.little);
   wav.setRange(8, 12, 'WAVE'.codeUnits);
   wav.setRange(12, 16, 'fmt '.codeUnits);
   header.setUint32(16, 16, Endian.little);
@@ -402,7 +507,6 @@ Uint8List pcmToWav(Uint8List pcm) {
   header.setUint16(32, 2, Endian.little);
   header.setUint16(34, 16, Endian.little);
   wav.setRange(36, 40, 'data'.codeUnits);
-  header.setUint32(40, pcm.length, Endian.little);
-  wav.setRange(44, wav.length, pcm);
+  header.setUint32(40, pcmLength, Endian.little);
   return wav;
 }

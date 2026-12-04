@@ -37,13 +37,15 @@ class SettingsController extends VeloraController {
   final key = TextEditingController();
   final target = TextEditingController();
   final modelInput = TextEditingController();
+  final liveModelInput = TextEditingController();
+  final liveLanguagesInput = TextEditingController();
+  final vocabularyInput = TextEditingController();
   final systemPrompt = TextEditingController();
   String modelChoice = SettingsStore.defaultModel;
-  static const knownModels = [
-    SettingsStore.defaultModel,
-    'gemini-3-flash-preview',
-    'gemini-3.5-flash-lite',
-  ];
+  String liveModelChoice = SettingsStore.defaultLiveModel;
+  static const knownModels = SettingsStore.knownBatchModels;
+  List<String> batchModels = knownModels;
+  List<String> liveModels = const [SettingsStore.defaultLiveModel];
   StreamSubscription<Uint8List>? samples;
   StreamSubscription<Amplitude>? amplitude;
   List<InputDevice> devices = [];
@@ -56,9 +58,11 @@ class SettingsController extends VeloraController {
   bool historyLoadingMore = false;
   int _historyVersion = 0;
   String? device;
-  String language = 'auto';
   bool typeText = false;
+  bool restoreClipboard = true;
   bool streamPreview = false;
+  bool liveTyping = false;
+  bool formatLive = true;
   String shortcut = 'Ctrl+Win';
   String translationShortcut = 'Ctrl+Win+Alt';
   String handsFreeKey = 'Space';
@@ -68,6 +72,9 @@ class SettingsController extends VeloraController {
   bool needsSetup = true;
   bool _keySaved = false;
   int _keyCheckVersion = 0;
+  // shortcut: Recheck after app restart, persist only if that costs quota in practice.
+  static final _keyChecks =
+      Expando<({String key, ModelCatalog catalog, DateTime checkedAt})>();
   bool testingMic = false;
   bool? autoStart;
   bool changingAutoStart = false;
@@ -118,11 +125,21 @@ class SettingsController extends VeloraController {
         final savedModel = store.model();
         modelChoice = knownModels.contains(savedModel) ? savedModel : 'custom';
         modelInput.text = savedModel;
+        final savedLiveModel = store.liveModel();
+        liveModelChoice = liveModels.contains(savedLiveModel)
+            ? savedLiveModel
+            : 'custom';
+        liveModelInput.text = savedLiveModel;
         systemPrompt.text =
             store.systemPrompt() ?? kDictationSystemInstruction.trim();
-        language = store.language();
+        final language = store.language();
+        liveLanguagesInput.text = language == 'auto' ? '' : language;
         typeText = store.typeText();
+        restoreClipboard = store.restoreClipboard();
         streamPreview = store.streamPreview();
+        liveTyping = store.liveTyping();
+        formatLive = store.formatLive();
+        vocabularyInput.text = store.liveVocabulary().join('\n');
         shortcut = store.shortcut();
         translationShortcut = store.translationShortcut();
         handsFreeKey = store.handsFreeKey();
@@ -140,7 +157,11 @@ class SettingsController extends VeloraController {
         _keySaved = key.isNotEmpty;
         pageLoading = false;
       });
-      if (key.isNotEmpty) unawaited(testKey());
+      if (key.isNotEmpty) {
+        unawaited(_testKey(useCached: true));
+      } else {
+        _keyChecks[store] = null;
+      }
     } catch (_) {
       if (!_closed) {
         _updateState(() {
@@ -156,6 +177,8 @@ class SettingsController extends VeloraController {
       _keyCheckVersion++;
       _keySaved = false;
       keyStatus = value.trim().isEmpty ? 'Key missing' : 'Unsaved key';
+      batchModels = knownModels;
+      liveModels = const [SettingsStore.defaultLiveModel];
     });
   }
 
@@ -235,6 +258,7 @@ class SettingsController extends VeloraController {
     try {
       await store.setHistoryRetention(days);
       _updateState(() => historyRetention = days);
+      await refreshHistory();
     } catch (_) {
       _updateState(() => pageError = 'Could not save history retention.');
     }
@@ -243,16 +267,19 @@ class SettingsController extends VeloraController {
   Future<void> clearHistory() async {
     try {
       await store.clearHistory();
-      await refreshHistory();
     } catch (_) {
+      await refreshHistory();
       _updateState(() => pageError = 'Could not clear dictation history.');
+      return;
     }
+    await refreshHistory();
   }
 
   Future<void> saveKey() async {
     try {
       final savedKey = key.text.trim();
       await store.saveApiKey(savedKey);
+      if (_keyChecks[store]?.key != savedKey) _keyChecks[store] = null;
       if (!_closed && key.text.trim() == savedKey) {
         _updateState(() {
           pageError = null;
@@ -262,7 +289,7 @@ class SettingsController extends VeloraController {
         if (savedKey.isEmpty) {
           _updateState(() => keyStatus = 'Key missing');
         } else {
-          await testKey();
+          await _testKey(useCached: true);
         }
       }
     } catch (_) {
@@ -272,32 +299,64 @@ class SettingsController extends VeloraController {
     }
   }
 
-  Future<void> testKey() async {
+  Future<void> testKey() => _testKey();
+
+  Future<void> _testKey({bool useCached = false}) async {
     final key = this.key.text.trim();
     final version = ++_keyCheckVersion;
     if (key.isEmpty) {
       _updateState(() => keyStatus = 'Key missing');
       return;
     }
-    _updateState(() {
-      keyStatus = _keySaved ? 'Checking saved key…' : 'Checking key…';
-    });
+    final cached = useCached && _keySaved ? _keyChecks[store] : null;
+    final age = cached == null
+        ? null
+        : DateTime.now().difference(cached.checkedAt);
+    final reuse =
+        cached?.key == key &&
+        age != null &&
+        !age.isNegative &&
+        age < const Duration(hours: 24);
+    if (!reuse) {
+      _updateState(() {
+        keyStatus = _keySaved ? 'Checking saved key…' : 'Checking key…';
+      });
+    }
     try {
-      final statusCode = await service.validateKey(key);
+      final catalog = reuse ? cached!.catalog : await service.validateKey(key);
+      final statusCode = catalog.statusCode;
       if (!_closed &&
           version == _keyCheckVersion &&
           this.key.text.trim() == key) {
+        if (!reuse && _keySaved) {
+          _keyChecks[store] = const [200, 400, 401, 403].contains(statusCode)
+              ? (key: key, catalog: catalog, checkedAt: DateTime.now())
+              : null;
+        }
         _updateState(() {
           keyStatus = statusCode == 200
               ? (_keySaved ? 'Connected' : 'Valid — save key')
               : 'Validation failed (HTTP $statusCode)';
-          if (statusCode == 200 && _keySaved) needsSetup = false;
+          if (statusCode == 200) {
+            if (_keySaved) needsSetup = false;
+            batchModels = {
+              SettingsStore.defaultModel,
+              ...(catalog.batchModels.isEmpty
+                  ? knownModels
+                  : catalog.batchModels),
+            }.toList();
+            liveModels = {
+              SettingsStore.defaultLiveModel,
+              ...catalog.liveModels,
+            }.toList();
+          }
         });
       }
     } catch (_) {
       if (!_closed &&
           version == _keyCheckVersion &&
           this.key.text.trim() == key) {
+        if (_keySaved) _keyChecks[store] = null;
         _updateState(() => keyStatus = 'Could not check connection');
       }
     }
@@ -401,24 +460,29 @@ class SettingsController extends VeloraController {
     }
   }
 
-  Future<void> setLanguage(String value) async {
-    await store.setLanguage(value);
-    _updateState(() => language = value);
+  void chooseModel(String value, {bool live = false}) {
+    _updateState(() {
+      if (live) {
+        liveModelChoice = value;
+      } else {
+        modelChoice = value;
+      }
+    });
   }
 
-  void chooseModel(String value) {
-    _updateState(() => modelChoice = value);
-  }
-
-  Future<void> saveModel() async {
-    final model = modelChoice == 'custom'
-        ? modelInput.text.trim()
-        : modelChoice;
-    if (!SettingsStore.validModel(model)) {
+  Future<void> saveModel({bool live = false}) async {
+    final choice = live ? liveModelChoice : modelChoice;
+    final input = live ? liveModelInput : modelInput;
+    final model = choice == 'custom' ? input.text.trim() : choice;
+    if (!SettingsStore.validModel(model) || model == 'custom') {
       throw const FormatException('Use a Gemini model ID, not a URL or path.');
     }
-    await store.setModel(model);
-    _updateState(() => modelInput.text = model);
+    if (live) {
+      await store.setLiveModel(model);
+    } else {
+      await store.setModel(model);
+    }
+    _updateState(() => input.text = model);
   }
 
   Future<void> saveSystemPrompt() async {
@@ -435,6 +499,27 @@ class SettingsController extends VeloraController {
   Future<void> setTypeText(bool value) async {
     await store.setTypeText(value);
     _updateState(() => typeText = value);
+  }
+
+  Future<void> setRestoreClipboard(bool value) async {
+    await store.setRestoreClipboard(value);
+    _updateState(() => restoreClipboard = value);
+  }
+
+  Future<void> setLiveTyping(bool value) async {
+    await store.setLiveTyping(value);
+    _updateState(() => liveTyping = value);
+  }
+
+  Future<void> setFormatLive(bool value) async {
+    await store.setFormatLive(value);
+    _updateState(() => formatLive = value);
+  }
+
+  Future<void> saveLiveVocabulary() async {
+    SettingsStore.parseLanguageCodes(liveLanguagesInput.text);
+    await store.setLiveVocabulary(vocabularyInput.text.split('\n'));
+    await store.setLanguage(liveLanguagesInput.text);
   }
 
   Future<void> resetSystemPrompt() async {
@@ -484,6 +569,9 @@ class SettingsController extends VeloraController {
     key.dispose();
     target.dispose();
     modelInput.dispose();
+    liveModelInput.dispose();
+    liveLanguagesInput.dispose();
+    vocabularyInput.dispose();
     systemPrompt.dispose();
     super.onClose();
   }

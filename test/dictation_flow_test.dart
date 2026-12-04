@@ -44,6 +44,7 @@ class FlowDesktop implements DesktopService {
   String? typed;
   String? copied;
   bool copyFails = false;
+  bool? restoredClipboard;
   Object? pasteFailure;
   @override
   Future<void> copyTranscript(String text) async {
@@ -54,14 +55,25 @@ class FlowDesktop implements DesktopService {
   @override
   int captureTarget() => target;
   @override
-  Future<void> paste(String text, int target) async {
+  Future<void> paste(
+    String text,
+    int target, {
+    bool restoreClipboard = false,
+    bool Function()? active,
+  }) async {
     expect(target, this.target);
+    restoredClipboard = restoreClipboard;
+    if (copyFails) throw const PasteNotDispatched();
     if (pasteFailure != null) throw pasteFailure!;
     pasted = text;
   }
 
   @override
-  Future<void> typeText(String text, int target) async {
+  Future<void> typeText(
+    String text,
+    int target, {
+    bool Function()? active,
+  }) async {
     expect(target, this.target);
     typed = text;
   }
@@ -217,7 +229,8 @@ void main() {
     final desktop = FlowDesktop();
     await runFlow(desktop);
     expect(desktop.pasted, 'Hello world.');
-    expect(desktop.copied, 'Hello world.');
+    expect(desktop.restoredClipboard, isTrue);
+    expect(desktop.copied, isNull);
     expect((await settings.history()).single.text, 'Hello world.');
     expect(await file.exists(), false);
   });
@@ -227,14 +240,14 @@ void main() {
     await runFlow(desktop);
     expect(desktop.typed, 'Hello world.');
     expect(desktop.pasted, isNull);
-    expect(desktop.copied, 'Hello world.');
+    expect(desktop.copied, isNull);
     expect((await settings.history()).single.text, 'Hello world.');
   });
-  test('preserves multiline text in clipboard, history, and paste', () async {
+  test('preserves multiline text in history and paste', () async {
     final desktop = FlowDesktop();
     await runFlow(desktop, transcript: 'First line.\nSecond line.');
     expect(desktop.pasted, 'First line.\nSecond line.');
-    expect(desktop.copied, desktop.pasted);
+    expect(desktop.copied, isNull);
     expect((await settings.history()).single.text, desktop.pasted);
   });
   test('typing mode delivers multiline text', () async {
@@ -242,7 +255,7 @@ void main() {
     final desktop = FlowDesktop();
     await runFlow(desktop, transcript: 'First line.\nSecond line.');
     expect(desktop.typed, 'First line.\nSecond line.');
-    expect(desktop.copied, desktop.typed);
+    expect(desktop.copied, isNull);
   });
   test('falls back to typing when paste was not dispatched', () async {
     final desktop = FlowDesktop()..pasteFailure = const PasteNotDispatched();
@@ -266,7 +279,7 @@ void main() {
     final desktop = FlowDesktop();
     await runFlow(desktop, onTranscribe: () => desktop.target = 456);
     expect(desktop.pasted, 'Hello world.');
-    expect(desktop.copied, 'Hello world.');
+    expect(desktop.copied, isNull);
     expect((await settings.history()).single.text, 'Hello world.');
     expect(await file.exists(), false);
   });
@@ -333,7 +346,7 @@ void main() {
       );
       expect(inserted, 'Hello world.');
       expect(desktop.pasted, isNull);
-      expect(desktop.copied, 'Hello world.');
+      expect(desktop.copied, isNull);
       expect((await settings.history()).single.text, 'Hello world.');
     },
   );

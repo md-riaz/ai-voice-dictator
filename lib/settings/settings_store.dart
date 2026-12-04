@@ -7,6 +7,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+int _wordCount(String text) {
+  final trimmed = text.trim();
+  return trimmed.isEmpty ? 0 : trimmed.split(RegExp(r'\s+')).length;
+}
+
 class HistoryEntry {
   const HistoryEntry({
     this.id,
@@ -28,8 +33,7 @@ class HistoryEntry {
   final Duration? afterStop;
   final Duration? geminiRequest;
   final List<String> technicalDetails;
-  int get wordCount =>
-      text.trim().isEmpty ? 0 : text.trim().split(RegExp(r'\s+')).length;
+  int get wordCount => _wordCount(text);
 }
 
 class DayStat {
@@ -126,18 +130,30 @@ class DictationStats {
 
 class SettingsStore {
   static const defaultModel = 'gemini-3.1-flash-lite';
+  static const fallbackModel = 'gemini-3.5-flash-lite';
+  static const defaultLiveModel = 'gemini-3.5-transcribe-live';
+  static const knownBatchModels = [
+    defaultModel,
+    fallbackModel,
+    'gemini-3.5-transcribe',
+  ];
   static bool validModel(String value) =>
       RegExp(r'^[a-z0-9][a-z0-9.-]{0,99}$').hasMatch(value);
   SettingsStore({FlutterSecureStorage? secureStorage})
     : _secure = secureStorage ?? const FlutterSecureStorage();
   final FlutterSecureStorage _secure;
   late SharedPreferences _prefs;
+  int _savedHistoryRetention = 0;
   Database? _database;
   Database get _historyDatabase =>
       _database ?? (throw StateError('History storage is unavailable.'));
 
   Future<void> initialize({String? databasePath}) async {
     _prefs = await SharedPreferences.getInstance();
+    final retention = _prefs.getInt('history_retention_days') ?? 0;
+    _savedHistoryRetention = [0, 30, 90, 365].contains(retention)
+        ? retention
+        : 0;
     sqfliteFfiInit();
     final path =
         databasePath ??
@@ -149,10 +165,10 @@ class SettingsStore {
       _database = await databaseFactoryFfi.openDatabase(
         path,
         options: OpenDatabaseOptions(
-          version: 5,
+          version: 6,
           onCreate: (db, version) async {
             await db.execute(
-              'CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL, duration_ms INTEGER NOT NULL, captured_us INTEGER, submitted_us INTEGER, after_stop_ms INTEGER, gemini_request_ms INTEGER, technical_details TEXT, mode TEXT)',
+              'CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at INTEGER NOT NULL, duration_ms INTEGER NOT NULL, captured_us INTEGER, submitted_us INTEGER, after_stop_ms INTEGER, gemini_request_ms INTEGER, technical_details TEXT, mode TEXT, word_count INTEGER NOT NULL DEFAULT 0)',
             );
           },
           onUpgrade: (db, oldVersion, newVersion) async {
@@ -179,6 +195,34 @@ class SettingsStore {
               await db.execute(
                 'ALTER TABLE history ADD COLUMN technical_details TEXT',
               );
+            }
+            if (oldVersion < 6) {
+              await db.execute(
+                'ALTER TABLE history ADD COLUMN word_count INTEGER NOT NULL DEFAULT 0',
+              );
+              int? lastId;
+              while (true) {
+                final rows = await db.query(
+                  'history',
+                  columns: ['id', 'text'],
+                  where: lastId == null ? null : 'id > ?',
+                  whereArgs: lastId == null ? null : [lastId],
+                  orderBy: 'id',
+                  limit: 200,
+                );
+                if (rows.isEmpty) break;
+                final batch = db.batch();
+                for (final row in rows) {
+                  lastId = row['id'] as int;
+                  batch.update(
+                    'history',
+                    {'word_count': _wordCount(row['text'] as String)},
+                    where: 'id = ?',
+                    whereArgs: [lastId],
+                  );
+                }
+                await batch.commit(noResult: true);
+              }
             }
           },
         ),
@@ -208,32 +252,71 @@ class SettingsStore {
   }
 
   String language() => _prefs.getString('language') ?? 'auto';
+  static List<String> parseLanguageCodes(String value) {
+    if (value.trim() == 'auto' || value.trim().isEmpty) return [];
+    final codes = value.split(',').map((code) => code.trim()).toSet();
+    final validCode = RegExp(r'^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$');
+    if (codes.length > 10 || codes.any((code) => !validCode.hasMatch(code))) {
+      throw const FormatException(
+        'Enter up to 10 language codes separated by commas.',
+      );
+    }
+    return codes.toList();
+  }
+
   bool typeText() => _prefs.getBool('type_text') ?? false;
   Future<void> setTypeText(bool value) async =>
       _prefs.setBool('type_text', value);
+  bool restoreClipboard() => _prefs.getBool('restore_clipboard') ?? true;
+  Future<void> setRestoreClipboard(bool value) async =>
+      _prefs.setBool('restore_clipboard', value);
   bool streamPreview() => _prefs.getBool('stream_preview') ?? false;
   Future<void> setStreamPreview(bool value) async =>
       _prefs.setBool('stream_preview', value);
-  int historyRetention() {
-    final days = _prefs.getInt('history_retention_days') ?? 0;
-    return [0, 30, 90, 365].contains(days) ? days : 0;
+  bool liveTyping() => _prefs.getBool('live_typing') ?? false;
+  Future<void> setLiveTyping(bool value) async =>
+      _prefs.setBool('live_typing', value);
+  bool formatLive() => _prefs.getBool('format_live') ?? true;
+  Future<void> setFormatLive(bool value) async =>
+      _prefs.setBool('format_live', value);
+  List<String> liveVocabulary() =>
+      _prefs.getStringList('live_vocabulary') ?? const [];
+  Future<void> setLiveVocabulary(List<String> terms) async {
+    final clean = terms
+        .map((term) => term.trim())
+        .where((term) => term.isNotEmpty)
+        .toSet();
+    if (clean.length > 100 || clean.any((term) => term.length > 100)) {
+      throw const FormatException(
+        'Use up to 100 vocabulary terms of up to 100 characters each.',
+      );
+    }
+    await _prefs.setStringList('live_vocabulary', clean.toList());
   }
+
+  int historyRetention() => _savedHistoryRetention;
 
   Future<void> setHistoryRetention(int days) async {
     if (![0, 30, 90, 365].contains(days)) {
       throw const FormatException('Invalid history retention.');
     }
-    await _prefs.setInt('history_retention_days', days);
+    final db = days > 0 ? _historyDatabase : null;
+    if (!await _prefs.setInt('history_retention_days', days)) {
+      throw StateError('History retention could not be saved.');
+    }
+    _savedHistoryRetention = days;
+    if (db != null) await _purgeHistory(db, days, DateTime.now());
   }
 
   String? systemPrompt() => _prefs.getString('system_prompt');
   Future<void> setSystemPrompt(String? value) async {
-    if (value == null || value.trim().isEmpty) {
+    final prompt = value?.trim() ?? '';
+    if (prompt.isEmpty) {
       await _prefs.remove('system_prompt');
-    } else if (value.length > 5000) {
+    } else if (prompt.length > 5000) {
       throw const FormatException('Prompt must be 5000 characters or fewer.');
     } else {
-      await _prefs.setString('system_prompt', value.trim());
+      await _prefs.setString('system_prompt', prompt);
     }
   }
 
@@ -249,13 +332,50 @@ class SettingsStore {
     await _prefs.setString('gemini_model', value);
   }
 
-  Future<void> setLanguage(String value) async {
-    await _prefs.setString('language', value);
+  String liveModel() {
+    final value = _prefs.getString('live_model');
+    return value != null && validModel(value) ? value : defaultLiveModel;
   }
 
-  String targetLanguage() => _prefs.getString('target_language') ?? 'English';
+  Future<void> setLiveModel(String value) async {
+    if (!validModel(value)) {
+      throw const FormatException('Invalid Gemini live model ID.');
+    }
+    await _prefs.setString('live_model', value);
+  }
+
+  Future<void> setLanguage(String value) async {
+    final codes = parseLanguageCodes(value);
+    await _prefs.setString(
+      'language',
+      codes.isEmpty ? 'auto' : codes.join(', '),
+    );
+  }
+
+  static String validateTargetLanguage(String value) {
+    final language = value.trim();
+    if (language.length > 40 ||
+        !RegExp(r'^[\p{L}\p{M} ()-]+$', unicode: true).hasMatch(language) ||
+        !RegExp(r'\p{L}', unicode: true).hasMatch(language)) {
+      throw const FormatException(
+        'Use letters, spaces, hyphens or parentheses, up to 40 characters.',
+      );
+    }
+    return language;
+  }
+
+  String targetLanguage() {
+    try {
+      return validateTargetLanguage(
+        _prefs.getString('target_language') ?? 'English',
+      );
+    } on FormatException {
+      return 'English';
+    }
+  }
+
   Future<void> setTargetLanguage(String value) async {
-    await _prefs.setString('target_language', value);
+    await _prefs.setString('target_language', validateTargetLanguage(value));
   }
 
   String? deviceId() => _prefs.getString('device_id');
@@ -330,6 +450,7 @@ class SettingsStore {
     return _historyDatabase.transaction((txn) async {
       final id = await txn.insert('history', {
         'text': text,
+        'word_count': _wordCount(text),
         'mode': mode,
         'created_at': now.millisecondsSinceEpoch,
         'duration_ms': duration.inMilliseconds,
@@ -343,16 +464,22 @@ class SettingsStore {
       });
       final days = historyRetention();
       if (days > 0) {
-        await txn.delete(
-          'history',
-          where: 'created_at < ?',
-          whereArgs: [
-            now.subtract(Duration(days: days)).millisecondsSinceEpoch,
-          ],
-        );
+        await _purgeHistory(txn, days, now);
       }
       return id;
     });
+  }
+
+  Future<void> _purgeHistory(
+    DatabaseExecutor db,
+    int days,
+    DateTime now,
+  ) async {
+    await db.delete(
+      'history',
+      where: 'created_at < ?',
+      whereArgs: [now.subtract(Duration(days: days)).millisecondsSinceEpoch],
+    );
   }
 
   Future<void> updateTechnicalDetails(int id, List<String> details) async {
@@ -364,7 +491,11 @@ class SettingsStore {
     );
   }
 
-  Future<void> clearHistory() async => _historyDatabase.delete('history');
+  Future<void> clearHistory() async {
+    final db = _historyDatabase;
+    await db.delete('history');
+    await db.execute('VACUUM');
+  }
 
   Future<List<HistoryEntry>> history() => historyPage();
 
@@ -377,22 +508,19 @@ class SettingsStore {
     }
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final startDate = today.subtract(Duration(days: daysCount - 1));
-    final startMs = startDate.millisecondsSinceEpoch;
-
-    final rows = await _historyDatabase.query(
-      'history',
-      columns: [
-        'created_at',
-        'duration_ms',
-        'text',
-        'captured_us',
-        'submitted_us',
-        'mode',
-      ],
-      orderBy: 'created_at ASC',
-    );
-
+    final rows = await _historyDatabase.rawQuery('''
+      SELECT date(created_at / 1000.0, 'unixepoch', 'localtime') AS day,
+             COUNT(*) AS sessions,
+             SUM(word_count) AS words,
+             SUM(duration_ms) AS duration_ms,
+             SUM(CASE WHEN mode = 'dictate' THEN word_count ELSE 0 END) AS dictation,
+             SUM(CASE WHEN mode = 'translate' THEN word_count ELSE 0 END) AS translation,
+             COUNT(CASE WHEN captured_us IS NOT NULL AND submitted_us IS NOT NULL THEN 1 END) AS measured,
+             SUM(CASE WHEN submitted_us IS NOT NULL THEN COALESCE(captured_us, 0) ELSE 0 END) AS captured_us,
+             SUM(CASE WHEN captured_us IS NOT NULL THEN COALESCE(submitted_us, 0) ELSE 0 END) AS submitted_us
+      FROM history
+      GROUP BY day
+    ''');
     final periodStart = switch (period) {
       'week' => DateTime(
         today.year,
@@ -403,70 +531,39 @@ class SettingsStore {
       _ => null,
     };
     var totalWords = 0, totalSessions = 0;
-    var dictationWords = 0, translationWords = 0, unknownWords = 0;
+    var dictationWords = 0, translationWords = 0;
     var totalMs = 0;
     var capturedUs = 0, submittedUs = 0, measured = 0;
-    final dayWordsMap = <int, int>{};
-    final dayDurationMap = <int, int>{};
+    final dailyTotals = <int, DayStat>{};
     final allActivity = <int, int>{};
-    final daySessions = <int, int>{};
-    final dayDictation = <int, int>{}, dayTranslation = <int, int>{};
 
     for (final row in rows) {
-      final text = row['text'] as String;
-      final createdAtMs = row['created_at'] as int;
-      final durationMs = row['duration_ms'] as int;
-      final words = text.trim().isEmpty
-          ? 0
-          : text.trim().split(RegExp(r'\s+')).length;
+      final date = DateTime.parse(row['day'] as String);
+      final dayKey = date.millisecondsSinceEpoch;
+      final sessions = row['sessions'] as int;
+      allActivity[dayKey] = sessions;
+      if (periodStart != null && date.isBefore(periodStart)) continue;
 
-      final entryDate = DateTime.fromMillisecondsSinceEpoch(createdAtMs);
-      final entryKey = DateTime(
-        entryDate.year,
-        entryDate.month,
-        entryDate.day,
-      ).millisecondsSinceEpoch;
-      allActivity[entryKey] = (allActivity[entryKey] ?? 0) + 1;
-      if (periodStart != null &&
-          createdAtMs < periodStart.millisecondsSinceEpoch) {
-        continue;
-      }
-      totalSessions++;
-      final mode = row['mode'];
-      if (mode == 'dictate') {
-        dictationWords += words;
-      } else if (mode == 'translate') {
-        translationWords += words;
-      } else {
-        unknownWords += words;
-      }
+      final words = row['words'] as int;
+      final durationMs = row['duration_ms'] as int;
+      final dictation = row['dictation'] as int;
+      final translation = row['translation'] as int;
+      totalSessions += sessions;
       totalWords += words;
       totalMs += durationMs;
-      final captured = row['captured_us'] as int?;
-      final submitted = row['submitted_us'] as int?;
-      if (captured != null && submitted != null) {
-        capturedUs += captured;
-        submittedUs += submitted;
-        measured++;
-      }
-
-      if (createdAtMs >= startMs) {
-        final entryDate = DateTime.fromMillisecondsSinceEpoch(createdAtMs);
-        final dayKey = DateTime(
-          entryDate.year,
-          entryDate.month,
-          entryDate.day,
-        ).millisecondsSinceEpoch;
-        daySessions[dayKey] = (daySessions[dayKey] ?? 0) + 1;
-        if (mode == 'dictate') {
-          dayDictation[dayKey] = (dayDictation[dayKey] ?? 0) + words;
-        }
-        if (mode == 'translate') {
-          dayTranslation[dayKey] = (dayTranslation[dayKey] ?? 0) + words;
-        }
-        dayWordsMap[dayKey] = (dayWordsMap[dayKey] ?? 0) + words;
-        dayDurationMap[dayKey] = (dayDurationMap[dayKey] ?? 0) + durationMs;
-      }
+      dictationWords += dictation;
+      translationWords += translation;
+      capturedUs += row['captured_us'] as int;
+      submittedUs += row['submitted_us'] as int;
+      measured += row['measured'] as int;
+      dailyTotals[dayKey] = DayStat(
+        date: date,
+        words: words,
+        sessions: sessions,
+        dictationWords: dictation,
+        translationWords: translation,
+        duration: Duration(milliseconds: durationMs),
+      );
     }
 
     final days = List.generate(daysCount, (i) {
@@ -475,15 +572,8 @@ class SettingsStore {
         today.month,
         today.day - daysCount + 1 + i,
       );
-      final key = d.millisecondsSinceEpoch;
-      return DayStat(
-        date: d,
-        words: dayWordsMap[key] ?? 0,
-        sessions: daySessions[key] ?? 0,
-        dictationWords: dayDictation[key] ?? 0,
-        translationWords: dayTranslation[key] ?? 0,
-        duration: Duration(milliseconds: dayDurationMap[key] ?? 0),
-      );
+      return dailyTotals[d.millisecondsSinceEpoch] ??
+          DayStat(date: d, words: 0, duration: Duration.zero);
     });
 
     final activity = List.generate(181, (i) {
@@ -507,14 +597,10 @@ class SettingsStore {
     return DictationStats(
       activity: activity,
       streak: streak,
-      activeDays: periodStart == null
-          ? allActivity.length
-          : allActivity.keys
-                .where((key) => key >= periodStart.millisecondsSinceEpoch)
-                .length,
+      activeDays: dailyTotals.length,
       dictationWords: dictationWords,
       translationWords: translationWords,
-      unknownWords: unknownWords,
+      unknownWords: totalWords - dictationWords - translationWords,
       totalWords: totalWords,
       totalDuration: Duration(milliseconds: totalMs),
       totalSessions: totalSessions,
