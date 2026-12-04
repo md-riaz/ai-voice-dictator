@@ -285,7 +285,7 @@ class DictationService {
       var text = '';
       String? clipboardText;
       var needsBatch = !liveComplete;
-      var requestLimit = 3;
+      var requestLimit = geminiMaxRequests;
       final target = settings.targetLanguage();
       if (liveComplete) {
         text = live.text.trim();

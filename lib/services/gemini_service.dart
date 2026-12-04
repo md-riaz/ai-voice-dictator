@@ -13,6 +13,8 @@ import 'gemini_files.dart';
 
 enum DictationLanguageMode { auto, codeSwitching, translate }
 
+const geminiMaxRequests = 3;
+
 Duration geminiRequestTimeout(int durationSec) => Duration(
   seconds: (20 + (durationSec.clamp(0, 467) * 0.6).round()).clamp(30, 300),
 );
@@ -221,7 +223,7 @@ class GeminiDictationService {
     DictationLanguageMode mode = DictationLanguageMode.auto,
     String targetLanguage = 'English',
     void Function(String)? onChunk,
-    int requestLimit = 3,
+    int requestLimit = geminiMaxRequests,
     bool allowFileUpload = false,
   }) async {
     final auditClock = Stopwatch()..start();

@@ -272,7 +272,9 @@ class DictationController extends VeloraController {
             : '';
         await desktop.updateHud(hud.value.name, message.value, seconds.value);
         await dictation.finish().timeout(
-          geminiRequestTimeout(seconds.value) + const Duration(seconds: 15),
+          // Allow each generation attempt, one retry delay, and a Files upload.
+          geminiRequestTimeout(seconds.value + 2) * (geminiMaxRequests + 2) +
+              const Duration(seconds: 45),
           onTimeout: () {
             dictation.cancelProcessing();
             throw const DictationException(

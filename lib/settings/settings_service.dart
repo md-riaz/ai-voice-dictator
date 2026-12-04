@@ -59,7 +59,11 @@ class SettingsService {
             if (!name.startsWith('models/')) continue;
             final id = name.substring('models/'.length);
             if (!SettingsStore.validModel(id)) continue;
-            if (methods.contains('generateContent')) batch.add(id);
+            // Models.list reports API methods, without the input modalities.
+            if (methods.contains('generateContent') &&
+                SettingsStore.knownBatchModels.contains(id)) {
+              batch.add(id);
+            }
             if (methods.whereType<String>().any(
               (method) => method.toLowerCase() == 'bidigeneratecontent',
             )) {

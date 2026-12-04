@@ -20,7 +20,8 @@ void main() {
       expect(request.headers['x-goog-api-key'], 'fake');
       return http.Response('''
 {"models":[
-  {"name":"models/gemini-batch","supportedGenerationMethods":["generateContent"]},
+  {"name":"models/gemini-3.1-flash-lite","supportedGenerationMethods":["generateContent"]},
+  {"name":"models/gemini-2.5-flash-image","supportedGenerationMethods":["generateContent"]},
   {"name":"models/gemini-live","supportedGenerationMethods":["bidiGenerateContent"]},
   {"name":"models/gemini-embed","supportedGenerationMethods":["embedContent"]},
   {"name":"models/invalid/path","supportedGenerationMethods":["generateContent"]}
@@ -35,7 +36,7 @@ void main() {
 
     expect(calls, 1);
     expect(result.statusCode, 200);
-    expect(result.batchModels, ['gemini-batch']);
+    expect(result.batchModels, ['gemini-3.1-flash-lite']);
     expect(result.liveModels, ['gemini-live']);
   });
 }

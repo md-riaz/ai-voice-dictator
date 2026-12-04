@@ -340,7 +340,10 @@ void main() {
       });
       await store.addHistory('keep all', const Duration(seconds: 1));
       expect((await store.history()).length, 2);
-      await store.setHistoryRetention(30);
+      final saving = store.setHistoryRetention(30);
+      expect(store.historyRetention(), 0);
+      await saving;
+      expect(store.historyRetention(), 30);
       expect((await store.history()).single.text, 'keep all');
       await expectLater(store.setHistoryRetention(-1), throwsFormatException);
       await store.addHistory('new', const Duration(seconds: 1));

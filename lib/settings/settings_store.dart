@@ -132,18 +132,28 @@ class SettingsStore {
   static const defaultModel = 'gemini-3.1-flash-lite';
   static const fallbackModel = 'gemini-3.5-flash-lite';
   static const defaultLiveModel = 'gemini-3.5-transcribe-live';
+  static const knownBatchModels = [
+    defaultModel,
+    fallbackModel,
+    'gemini-3.5-transcribe',
+  ];
   static bool validModel(String value) =>
       RegExp(r'^[a-z0-9][a-z0-9.-]{0,99}$').hasMatch(value);
   SettingsStore({FlutterSecureStorage? secureStorage})
     : _secure = secureStorage ?? const FlutterSecureStorage();
   final FlutterSecureStorage _secure;
   late SharedPreferences _prefs;
+  int _savedHistoryRetention = 0;
   Database? _database;
   Database get _historyDatabase =>
       _database ?? (throw StateError('History storage is unavailable.'));
 
   Future<void> initialize({String? databasePath}) async {
     _prefs = await SharedPreferences.getInstance();
+    final retention = _prefs.getInt('history_retention_days') ?? 0;
+    _savedHistoryRetention = [0, 30, 90, 365].contains(retention)
+        ? retention
+        : 0;
     sqfliteFfiInit();
     final path =
         databasePath ??
@@ -284,10 +294,7 @@ class SettingsStore {
     await _prefs.setStringList('live_vocabulary', clean.toList());
   }
 
-  int historyRetention() {
-    final days = _prefs.getInt('history_retention_days') ?? 0;
-    return [0, 30, 90, 365].contains(days) ? days : 0;
-  }
+  int historyRetention() => _savedHistoryRetention;
 
   Future<void> setHistoryRetention(int days) async {
     if (![0, 30, 90, 365].contains(days)) {
@@ -297,6 +304,7 @@ class SettingsStore {
     if (!await _prefs.setInt('history_retention_days', days)) {
       throw StateError('History retention could not be saved.');
     }
+    _savedHistoryRetention = days;
     if (db != null) await _purgeHistory(db, days, DateTime.now());
   }
 

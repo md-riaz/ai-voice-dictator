@@ -141,6 +141,8 @@ void main() {
     final finished = controller.toggle();
     await tester.pump();
     await tester.pump(const Duration(seconds: 45));
+    expect(controller.processing, isTrue);
+    await tester.pump(const Duration(seconds: 150));
     await finished;
     expect(controller.hud.value, HudState.error);
     expect(controller.processing, isFalse);

@@ -43,11 +43,7 @@ class SettingsController extends VeloraController {
   final systemPrompt = TextEditingController();
   String modelChoice = SettingsStore.defaultModel;
   String liveModelChoice = SettingsStore.defaultLiveModel;
-  static const knownModels = [
-    SettingsStore.defaultModel,
-    SettingsStore.fallbackModel,
-    'gemini-3.5-transcribe',
-  ];
+  static const knownModels = SettingsStore.knownBatchModels;
   List<String> batchModels = knownModels;
   List<String> liveModels = const [SettingsStore.defaultLiveModel];
   StreamSubscription<Uint8List>? samples;
