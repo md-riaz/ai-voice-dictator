@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -8,7 +9,7 @@ import 'audio_service.dart';
 import 'pause_trimmer.dart';
 import 'desktop_service.dart';
 import 'gemini_service.dart';
-import 'live_preview.dart';
+import 'live_transcribe_service.dart';
 import 'password_guard.dart';
 
 typedef Transcribe = Future<String> Function(
@@ -20,21 +21,44 @@ typedef Transcribe = Future<String> Function(
   String model,
 );
 
+typedef FormatTranscript = Future<String> Function(
+  String raw, {
+  String? targetLanguage,
+});
+
+class _LiveDictation {
+  _LiveDictation(this.transport, {required this.typing});
+
+  final LiveTranscribeService transport;
+  final bool typing;
+  String text = '';
+  Future<void> delivery = Future.value();
+  bool deliveryAttempted = false;
+  bool deliveryFailed = false;
+}
+
 class DictationService {
   DictationService(
     this.settings,
     this.audio,
     this.desktop, {
     Transcribe? transcribe,
+    FormatTranscript? formatTranscript,
+    this.createLiveTransport,
     this.canPaste,
     this.playgroundActive,
     this.insertPlayground,
     this.passwordCheck,
-  }) : _transcribe = transcribe; // ignore: prefer_initializing_formals
+  }) : _transcribe = transcribe, // ignore: prefer_initializing_formals
+       _formatTranscript =
+           formatTranscript; // ignore: prefer_initializing_formals
   final SettingsStore settings;
   final AudioService audio;
   final DesktopService desktop;
   final Transcribe? _transcribe;
+  final FormatTranscript? _formatTranscript;
+  final LiveTranscribeService Function(void Function(String) onStatus)?
+  createLiveTransport;
   final bool Function()? canPaste;
   final bool Function()? playgroundActive;
   final bool Function(String)? insertPlayground;
@@ -42,15 +66,15 @@ class DictationService {
   bool _translate = false;
   bool historySaveFailed = false;
   void Function(String)? onLivePreview;
-  LivePreview? _livePreview;
-  LivePreview? _finishingLive;
+  _LiveDictation? _livePreview;
+  _LiveDictation? _finishingLive;
   GeminiDictationService? _gemini;
   int _generation = 0;
 
   void cancelProcessing() {
     _generation++;
-    _livePreview?.stop();
-    _finishingLive?.stop();
+    _livePreview?.transport.stop();
+    _finishingLive?.transport.stop();
     _gemini?.cancel();
     _livePreview = null;
     _finishingLive = null;
@@ -96,70 +120,81 @@ class DictationService {
         'Recording: microphone started ${startupClock.elapsedMilliseconds}ms',
       );
     } else {
-      final service = GeminiDictationService(
-        key,
-        model: settings.model(),
-        systemPrompt: settings.systemPrompt(),
-        onAudit: (event) {
-          if (generation == _generation) _recordAudit(event);
-        },
-      );
-      _gemini = service;
       final playground = playgroundActive?.call() == true;
       final target = playground ? 0 : desktop.captureTarget();
-      if (!playground && target == 0) {
-        throw StateError('No active text window.');
+      void update(String message) {
+        if (generation == _generation) preview(message);
       }
-      late final LivePreview live;
-      live = LivePreview(
-        onStatus: preview,
-        onAudit: (event) {
-          if (generation == _generation) _recordAudit(event);
-        },
-        transcribe: (file, seconds, context, update) => service.transcribe(
-          file,
-          seconds,
-          mode: DictationLanguageMode.auto,
-          targetLanguage: settings.targetLanguage(),
-          previousText: context,
-          onChunk: update,
-          live: true,
-        ),
-        deliver: (delta, accumulated) async {
-          await _checkPasswordField();
-          if (!live.active) return;
-          if (canPaste != null && !canPaste!()) {
-            throw StateError('Text field lost focus.');
-          }
-          if (playground) {
-            if (playgroundActive?.call() != true ||
-                insertPlayground?.call(delta) != true) {
-              throw StateError('Playground lost focus.');
-            }
-          } else {
-            if (desktop.captureTarget() != target) {
-              throw StateError('Target window changed.');
-            }
-            await desktop.typeText(
-              delta,
-              target,
-              active: () => live.active && generation == _generation,
-            );
-          }
-          preview(accumulated);
-        },
+
+      List<String> languageCodes;
+      try {
+        languageCodes = SettingsStore.parseLanguageCodes(settings.language());
+      } on FormatException {
+        languageCodes = const [];
+      }
+      final transport =
+          createLiveTransport?.call(update) ??
+          LiveTranscribeService(
+            apiKey: key,
+            model: settings.liveModel(),
+            languageCodes: languageCodes,
+            customVocabulary: settings.liveVocabulary(),
+            onStatus: update,
+          );
+      final live = _LiveDictation(transport, typing: settings.liveTyping());
+      transport.interim.listen(
+        (partial) =>
+            update(live.text.isEmpty ? partial : '${live.text} $partial'),
       );
+      transport.finalSegment.listen((segment) {
+        if (generation != _generation || segment.trim().isEmpty) return;
+        final delta = live.text.isEmpty ? segment.trim() : ' ${segment.trim()}';
+        live.text += delta;
+        update(live.text);
+        if (!live.typing) return;
+        live.delivery = live.delivery.then((_) async {
+          if (generation != _generation || live.deliveryFailed) return;
+          try {
+            await _checkPasswordField();
+            if (generation != _generation) return;
+            if (canPaste?.call() == false) {
+              throw StateError('Text field lost focus.');
+            }
+            if (playground) {
+              if (playgroundActive?.call() != true) {
+                throw StateError('Playground lost focus.');
+              }
+              live.deliveryAttempted = true;
+              if (insertPlayground?.call(delta) != true) {
+                throw StateError('Playground lost focus.');
+              }
+            } else {
+              if (target == 0 || desktop.captureTarget() != target) {
+                throw StateError('Target window changed.');
+              }
+              live.deliveryAttempted = true;
+              await desktop.typeText(
+                delta,
+                target,
+                active: () => generation == _generation,
+              );
+            }
+          } catch (_) {
+            live.deliveryFailed = true;
+          }
+        });
+      });
       _livePreview = live;
       try {
-        await audio.startLive(live.add, deviceId: settings.deviceId());
+        transport.start();
+        await audio.startLive(transport.add, deviceId: settings.deviceId());
         await _checkCapture(generation);
         _recordAudit(
           'Recording: microphone started ${startupClock.elapsedMilliseconds}ms',
         );
       } catch (_) {
-        live.stop();
+        transport.stop();
         if (identical(_livePreview, live)) _livePreview = null;
-        if (identical(_gemini, service)) _gemini = null;
         rethrow;
       }
     }
@@ -193,11 +228,12 @@ class DictationService {
       recording = await audio.stop();
       audit('audio stopped');
       _checkCancelled(generation);
-      await live?.finish();
+      await live?.transport.finish();
+      await live?.delivery;
       _checkCancelled(generation);
       audit('live queue complete');
     } catch (_) {
-      live?.stop();
+      live?.transport.stop();
       if (generation == _generation) {
         _finishingLive = null;
         _gemini = null;
@@ -218,7 +254,7 @@ class DictationService {
       await _checkPasswordField();
       _checkCancelled(generation);
       DictationGuardrails.validateAudio(recording.file, recording.durationMs);
-      if (live != null && !live.failed && !live.hasSpeech) {
+      if (live != null && !live.transport.failed && live.text.trim().isEmpty) {
         audit('live silent');
         throw const DictationException(
           'audio_silent',
@@ -226,59 +262,80 @@ class DictationService {
         );
       }
       final liveComplete =
-          live != null && !live.failed && live.text.trim().isNotEmpty;
+          live != null && !live.transport.failed && live.text.trim().isNotEmpty;
       audit(liveComplete ? 'live complete' : 'full recovery needed');
-      if (!liveComplete) await shortenInternalPauses(recording.file);
-      audit('audio preparation complete');
-      var submittedAudio = recording.submittedAudio;
-      if (submittedAudio != null) {
-        try {
-          submittedAudio = await normalizedWavDuration(recording.file);
-        } catch (_) {
-          submittedAudio = null;
-        }
-      }
+      Duration? submittedAudio;
       final mode = _translate
           ? DictationLanguageMode.translate
           : DictationLanguageMode.auto;
-      final transcribe =
-          _transcribe ??
-          (file, duration, key, mode, target, model) {
-            final service = GeminiDictationService(
-              key,
-              model: model,
-              systemPrompt: settings.systemPrompt(),
-              onAudit: (event) {
-                if (generation == _generation) _recordAudit(event);
-              },
-            );
-            _checkCancelled(generation);
-            _gemini = service;
-            return service.transcribe(
-              file,
-              duration,
-              mode: mode,
-              targetLanguage: target,
-              onChunk: onChunk,
-            );
-          };
+      final key = await settings.apiKey();
+      _checkCancelled(generation);
+      final model = settings.model();
+      final service = GeminiDictationService(
+        key,
+        model: model,
+        systemPrompt: settings.systemPrompt(),
+        onAudit: (event) {
+          if (generation == _generation) _recordAudit(event);
+        },
+      );
+      _gemini = service;
       Duration? geminiRequest;
-      final String text;
+      var text = '';
+      String? clipboardText;
       if (liveComplete) {
         text = live.text.trim();
+        if (settings.formatLive()) {
+          final requestClock = Stopwatch()..start();
+          onLivePreview?.call('Formatting…');
+          try {
+            final formatted =
+                await (_formatTranscript ?? service.formatTranscript)(text);
+            _checkCancelled(generation);
+            if (live.typing) {
+              clipboardText = formatted;
+            } else {
+              text = formatted;
+            }
+          } catch (error) {
+            _checkCancelled(generation);
+            audit('live formatting skipped (${error.runtimeType})');
+          }
+          geminiRequest = requestClock.elapsed;
+        }
       } else {
-        final apiKey = await settings.apiKey();
+        if (recording.file.lengthSync() <=
+            GeminiDictationService.maxAudioBytes) {
+          await shortenInternalPauses(recording.file);
+        }
+        try {
+          submittedAudio = await normalizedWavDuration(recording.file);
+        } catch (_) {
+          submittedAudio = recording.submittedAudio;
+        }
+        audit('audio preparation complete');
         _checkCancelled(generation);
         final requestClock = Stopwatch()..start();
         audit('full request start');
-        text = await transcribe(
-          recording.file,
-          recording.durationSec,
-          apiKey,
-          mode,
-          settings.targetLanguage(),
-          settings.model(),
-        );
+        final target = settings.targetLanguage();
+        final transcribe = _transcribe;
+        text = transcribe != null
+            ? await transcribe(
+                recording.file,
+                recording.durationSec,
+                key,
+                mode,
+                target,
+                model,
+              )
+            : await service.transcribe(
+                recording.file,
+                recording.durationSec,
+                mode: mode,
+                targetLanguage: target,
+                onChunk: onChunk,
+                allowFileUpload: live != null,
+              );
         geminiRequest = requestClock.elapsed;
         audit('full request complete');
       }
@@ -291,7 +348,7 @@ class DictationService {
         if (clipboardSaved) return true;
         _checkCancelled(generation);
         try {
-          await desktop.copyTranscript(text);
+          await desktop.copyTranscript(clipboardText ?? text);
           clipboardSaved = true;
         } catch (_) {
           clipboardSaved = false;
@@ -307,7 +364,7 @@ class DictationService {
             : 'Transcript saved in history. Clipboard unavailable.',
       );
 
-      if (!restoreClipboard) await saveClipboard();
+      if (!restoreClipboard || clipboardText != null) await saveClipboard();
       _checkCancelled(generation);
       try {
         historyId = await settings.addHistory(
@@ -329,7 +386,7 @@ class DictationService {
         await saveClipboard();
         _checkCancelled(generation);
       }
-      if (liveComplete) return;
+      if (liveComplete && live.typing && !live.deliveryFailed) return;
       if (live?.deliveryAttempted == true) {
         final copied = await saveClipboard();
         _checkCancelled(generation);
@@ -419,7 +476,7 @@ class DictationService {
   }
 
   Future<void> dispose() {
-    _livePreview?.stop();
+    cancelProcessing();
     return audio.dispose();
   }
 }

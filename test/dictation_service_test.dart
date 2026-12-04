@@ -7,6 +7,7 @@ import 'package:ai_voice_dictator/guardrails.dart';
 import 'package:ai_voice_dictator/services/desktop_service.dart';
 import 'package:ai_voice_dictator/services/dictation_service.dart';
 import 'package:ai_voice_dictator/services/gemini_service.dart';
+import 'package:ai_voice_dictator/services/live_transcribe_service.dart';
 import 'package:ai_voice_dictator/services/password_guard.dart';
 import 'package:ai_voice_dictator/settings/settings_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -31,6 +32,11 @@ class FakeSettings implements SettingsStore {
   bool restoreClipboard() => false;
   @override
   bool streamPreview() => false;
+  bool liveTypingEnabled = false;
+  @override
+  bool liveTyping() => liveTypingEnabled;
+  @override
+  bool formatLive() => true;
   @override
   Future<int> addHistory(
     String text,
@@ -98,8 +104,24 @@ class FakeDesktop implements DesktopService {
   final List<String> events;
   @override
   int captureTarget() => 42;
+  bool copyFails = false;
+  bool typingFails = false;
   @override
-  Future<void> copyTranscript(String text) async => events.add('copy:$text');
+  Future<void> copyTranscript(String text) async {
+    if (copyFails) throw StateError('Clipboard unavailable');
+    events.add('copy:$text');
+  }
+
+  @override
+  Future<void> typeText(
+    String text,
+    int target, {
+    bool Function()? active,
+  }) async {
+    events.add('type:$text');
+    if (typingFails) throw StateError('Typing failed');
+  }
+
   @override
   Future<void> paste(
     String text,
@@ -112,6 +134,31 @@ class FakeDesktop implements DesktopService {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class FakeLiveTransport extends LiveTranscribeService {
+  FakeLiveTransport(this.segments, {this.failed = false})
+    : super(apiKey: 'fake', model: SettingsStore.defaultLiveModel);
+  final List<String> segments;
+  @override
+  final bool failed;
+  final _interim = StreamController<String>();
+  final _final = StreamController<String>();
+  @override
+  Stream<String> get interim => _interim.stream;
+  @override
+  Stream<String> get finalSegment => _final.stream;
+  @override
+  void start() {}
+  @override
+  void add(Uint8List bytes) {}
+  @override
+  Future<void> finish() async {
+    for (final segment in segments) {
+      _final.add(segment);
+    }
+    await Future.wait([_final.close(), _interim.close()]);
+  }
 }
 
 void main() {
@@ -325,6 +372,7 @@ void main() {
       settings,
       FakeAudio(file),
       FakeDesktop(settings.events),
+      createLiveTransport: (_) => FakeLiveTransport([]),
       transcribe: (file, seconds, key, mode, target, model) async {
         fullTranscribeCalled = true;
         return 'Hello';
@@ -342,4 +390,70 @@ void main() {
     expect(settings.events, isEmpty);
     expect(await file.exists(), isFalse);
   });
+
+  for (final formatError in <Object?>[
+    null,
+    StateError('bad response'),
+    TimeoutException('late'),
+  ]) {
+    test('inserts preview once after formatting result $formatError', () async {
+      final dir = await Directory.systemTemp.createTemp('dictation_test');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/audio.wav');
+      await file.writeAsBytes(List.filled(9000, 1));
+      final settings = FakeSettings();
+      final service = DictationService(
+        settings,
+        FakeAudio(file),
+        FakeDesktop(settings.events),
+        createLiveTransport: (_) => FakeLiveTransport(['hello', 'world']),
+        formatTranscript: (text, {targetLanguage}) async {
+          expect(text, 'hello world');
+          if (formatError != null) throw formatError;
+          return 'Hello, world.';
+        },
+      )..onLivePreview = (_) {};
+      await service.start();
+      await service.finish();
+      final text = formatError == null ? 'Hello, world.' : 'hello world';
+      expect(settings.events, [
+        'copy:$text',
+        'history:$text',
+        'paste:$text:42',
+      ]);
+    });
+  }
+
+  test(
+    'retains the full recovered transcript when live typing and clipboard fail',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('dictation_test');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/audio.wav');
+      await file.writeAsBytes(List.filled(9000, 1));
+      final settings = FakeSettings()..liveTypingEnabled = true;
+      final desktop = FakeDesktop(settings.events)
+        ..copyFails = true
+        ..typingFails = true;
+      final service = DictationService(
+        settings,
+        FakeAudio(file),
+        desktop,
+        createLiveTransport: (_) => FakeLiveTransport(['Hello'], failed: true),
+        transcribe: (_, _, _, _, _, _) async => 'Hello world.',
+      )..onLivePreview = (_) {};
+      await service.start();
+      await expectLater(
+        service.finish(),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('in history'),
+          ),
+        ),
+      );
+      expect(settings.events, ['type:Hello', 'history:Hello world.']);
+    },
+  );
 }

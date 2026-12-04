@@ -20,6 +20,12 @@ class FakeSettings implements SettingsStore {
   @override
   String liveModel() => savedLiveModel;
   @override
+  bool liveTyping() => false;
+  @override
+  bool formatLive() => true;
+  @override
+  List<String> liveVocabulary() => const [];
+  @override
   Future<void> setLiveModel(String value) async => savedLiveModel = value;
   String? savedPrompt;
   @override
@@ -144,8 +150,8 @@ class FakeSettingsService implements SettingsService {
     testedKey = key;
     return (
       statusCode: await validation.future,
-      batchModels: const [],
-      liveModels: const [],
+      batchModels: const <String>[],
+      liveModels: const <String>[],
     );
   }
 
@@ -259,10 +265,10 @@ void main() {
       expect(store.savedModel, 'gemini-3.5-flash-lite');
       await controller.load();
       expect(controller.modelChoice, 'gemini-3.5-flash-lite');
-      controller.chooseModel('gemini-3-flash-preview');
+      controller.chooseModel('gemini-3.5-transcribe');
       await controller.saveModel();
       await controller.load();
-      expect(controller.modelChoice, 'gemini-3-flash-preview');
+      expect(controller.modelChoice, 'gemini-3.5-transcribe');
       controller.chooseModel('custom');
       controller.modelInput.text = 'gemini-future-preview';
       await controller.saveModel();
@@ -567,7 +573,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Setup'));
     await tester.pumpAndSettle();
-    final toggle = find.text('Live dictation streaming');
+    final toggle = find.text('Enable live transcription');
     await tester.scrollUntilVisible(
       toggle,
       250,

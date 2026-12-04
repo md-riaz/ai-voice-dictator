@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:velora/velora.dart';
 
 import 'guardrails.dart';
 import 'services/desktop_service.dart';
 import 'services/dictation_service.dart';
 import 'services/gemini_service.dart';
+import 'services/live_transcribe_service.dart';
 import 'settings/settings_store.dart';
 import 'ui/floating_hud.dart';
 
@@ -192,11 +194,13 @@ class DictationController extends VeloraController {
         final liveEnabled = !translate && settings.streamPreview();
         dictation.onLivePreview = liveEnabled
             ? (text) {
-                if (!_listening) return;
+                if (_cancelRequested) return;
                 final display = text.trim().replaceAll(RegExp(r'\s+'), ' ');
-                message.value = display.length > 38
-                    ? '…${display.substring(display.length - 35)}'
+                final characters = display.characters;
+                message.value = characters.length > 96
+                    ? '…${characters.takeLast(95)}'
                     : display;
+                if (!_listening && !processing) return;
                 unawaited(
                   desktop.updateHud(
                     hud.value.name,
@@ -228,7 +232,9 @@ class DictationController extends VeloraController {
         recording.value = true;
         await desktop.setRecording(true);
         hud.value = HudState.listening;
-        if (liveEnabled) message.value = 'Live: waiting for speech';
+        if (liveEnabled && message.value.isEmpty) {
+          message.value = LiveTranscribeService.connecting;
+        }
         await desktop.updateHud(hud.value.name, message.value, seconds.value);
         _levelTimer = Timer.periodic(const Duration(milliseconds: 120), (
           _,

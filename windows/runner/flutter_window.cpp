@@ -286,7 +286,20 @@ LRESULT CALLBACK HudProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) 
                             CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     HGDIOBJ oldFont = SelectObject(dc, font);
     RECT text = {55, 8, bounds.right - 16, bounds.bottom - 8};
-    DrawTextW(dc, hud_text.c_str(), -1, &text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    std::wstring display = hud_text;
+    if (hud_listening) {
+      auto fits = [&]() {
+        SIZE size = {};
+        return GetTextExtentPoint32W(dc, display.c_str(), static_cast<int>(display.size()), &size) &&
+               size.cx <= text.right - text.left;
+      };
+      for (size_t start = 0; start < hud_text.size() && !fits();) {
+        ++start;
+        if (start < hud_text.size() && IS_LOW_SURROGATE(hud_text[start])) ++start;
+        display = L"\x2026" + hud_text.substr(start);
+      }
+    }
+    DrawTextW(dc, display.c_str(), -1, &text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(dc, oldFont); DeleteObject(font);
     if (buffer) {
       BitBlt(window_dc, 0, 0, bounds.right, bounds.bottom, buffer_dc, 0, 0, SRCCOPY);
@@ -536,11 +549,11 @@ bool FlutterWindow::OnCreate() {
         hud_success = s && *s == "success";
         hud_writing = s && *s == "writing";
         if (s && *s == "preparing") {
-          hud_text = L"Preparing..."; hud_color = RGB(79, 70, 229);
+          hud_text = m && !m->empty() ? Wide(*m) : L"Please wait before speaking\x2026"; hud_color = RGB(79, 70, 229);
         } else if (s && *s == "listening") {
-          hud_text = m && !m->empty() ? Wide(*m) : L"Listening...  " + std::to_wstring(n ? *n / 60 : 0) + L":" + ((n && *n % 60 >= 10) ? L"" : L"0") + std::to_wstring(n ? *n % 60 : 0);
+          hud_text = m && !m->empty() ? Wide(*m) : L"Speak now  " + std::to_wstring(n ? *n / 60 : 0) + L":" + ((n && *n % 60 >= 10) ? L"" : L"0") + std::to_wstring(n ? *n % 60 : 0);
           hud_color = RGB(79, 70, 229);
-        } else if (s && *s == "writing") { hud_text = m && !m->empty() ? Wide(*m) : L"Turning speech into text..."; hud_color = RGB(79, 70, 229); }
+        } else if (s && *s == "writing") { hud_text = m && !m->empty() ? Wide(*m) : L"Turning speech into text\x2026"; hud_color = RGB(79, 70, 229); }
         else if (s && *s == "success") { hud_text = m && !m->empty() ? Wide(*m) : L"Done"; hud_color = RGB(16, 185, 129); }
         else if (s && *s == "error") { hud_text = m && !m->empty() ? Wide(*m) : L"Error occurred"; hud_color = RGB(245, 158, 11); }
         UpdateHudAnimation();

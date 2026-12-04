@@ -32,20 +32,24 @@ Future<File> preserveDebugRecording(
 }
 
 Future<Duration> normalizedWavDuration(File file) async {
-  final bytes = await file.readAsBytes();
-  final data = ByteData.sublistView(bytes);
-  final channels = data.getUint16(22, Endian.little);
-  final rate = data.getUint32(24, Endian.little);
-  final sampleBytes = data.getUint32(40, Endian.little);
-  if (channels == 0 ||
-      rate == 0 ||
-      sampleBytes > bytes.length - 44 ||
-      sampleBytes % (channels * 2) != 0) {
-    throw const FormatException('Invalid normalized WAV');
+  final handle = await file.open();
+  try {
+    final data = ByteData.sublistView(await handle.read(44));
+    final channels = data.getUint16(22, Endian.little);
+    final rate = data.getUint32(24, Endian.little);
+    final sampleBytes = data.getUint32(40, Endian.little);
+    if (channels == 0 ||
+        rate == 0 ||
+        sampleBytes > await handle.length() - 44 ||
+        sampleBytes % (channels * 2) != 0) {
+      throw const FormatException('Invalid normalized WAV');
+    }
+    return Duration(
+      microseconds: ((sampleBytes ~/ (channels * 2)) * 1000000 / rate).round(),
+    );
+  } finally {
+    await handle.close();
   }
-  return Duration(
-    microseconds: ((sampleBytes ~/ (channels * 2)) * 1000000 / rate).round(),
-  );
 }
 
 /// Preserves the recorder's negotiated 16-bit PCM sample rate and channels.
@@ -230,6 +234,7 @@ class AudioService {
   final Stopwatch _clock = Stopwatch();
   String? _path;
   bool _starting = false;
+  int _pcmBytes = 0;
   Future<RecordedAudioResult?>? _stopOperation;
   IOSink? _pcmSink;
   StreamSubscription<Uint8List>? _pcmSubscription;
@@ -305,6 +310,8 @@ class AudioService {
         );
       } else {
         _pcmSink = file.openWrite();
+        _pcmSink!.add(Uint8List(44));
+        _pcmBytes = 0;
         final streamDone = Completer<void>();
         _streamDone = streamDone;
         _streamError = null;
@@ -323,6 +330,7 @@ class AudioService {
         _pcmSubscription = stream.listen(
           (bytes) {
             _pcmSink?.add(bytes);
+            _pcmBytes += bytes.length;
             onAudio(bytes);
           },
           onError: (Object error) {
@@ -401,21 +409,19 @@ class AudioService {
         recorder.stop(),
         staleOutput: File(originalPath),
       );
-      var path = recordedPath;
+      final path = recordedPath;
       if (_streamDone != null) {
         await _streamDone!.future.timeout(const Duration(seconds: 5));
         await _closePcm();
         if (_streamError != null) throw StateError('Microphone stream failed.');
         final file = File(originalPath);
-        if (await file.length() + 44 > 12 * 1024 * 1024) {
-          throw const DictationException(
-            'audio_too_large',
-            'Recording exceeds the 12 MiB inline audio limit.',
-          );
-        }
-        final pcm = await file.readAsBytes();
-        await file.writeAsBytes(pcmToWav(pcm), flush: true);
-        path = originalPath;
+        await finalizePcmWav(file, _pcmBytes);
+        DictationGuardrails.validateAudio(file, duration);
+        return RecordedAudioResult(
+          file: file,
+          durationMs: duration,
+          capturedAudio: Duration(microseconds: _pcmBytes * 1000000 ~/ 32000),
+        );
       }
       if (path == null) {
         final file = File(originalPath);
@@ -470,10 +476,27 @@ class AudioService {
 }
 
 Uint8List pcmToWav(Uint8List pcm) {
-  final wav = Uint8List(44 + pcm.length);
+  return Uint8List(44 + pcm.length)
+    ..setRange(0, 44, _pcmWavHeader(pcm.length))
+    ..setRange(44, 44 + pcm.length, pcm);
+}
+
+@visibleForTesting
+Future<void> finalizePcmWav(File file, int pcmBytes) async {
+  final wav = await file.open(mode: FileMode.append);
+  try {
+    await wav.setPosition(0);
+    await wav.writeFrom(_pcmWavHeader(pcmBytes));
+  } finally {
+    await wav.close();
+  }
+}
+
+Uint8List _pcmWavHeader(int pcmLength) {
+  final wav = Uint8List(44);
   final header = ByteData.sublistView(wav);
   wav.setRange(0, 4, 'RIFF'.codeUnits);
-  header.setUint32(4, 36 + pcm.length, Endian.little);
+  header.setUint32(4, 36 + pcmLength, Endian.little);
   wav.setRange(8, 12, 'WAVE'.codeUnits);
   wav.setRange(12, 16, 'fmt '.codeUnits);
   header.setUint32(16, 16, Endian.little);
@@ -484,7 +507,6 @@ Uint8List pcmToWav(Uint8List pcm) {
   header.setUint16(32, 2, Endian.little);
   header.setUint16(34, 16, Endian.little);
   wav.setRange(36, 40, 'data'.codeUnits);
-  header.setUint32(40, pcm.length, Endian.little);
-  wav.setRange(44, wav.length, pcm);
+  header.setUint32(40, pcmLength, Endian.little);
   return wav;
 }

@@ -2,8 +2,16 @@ import 'package:ai_voice_dictator/settings/settings_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:record/record.dart';
+
+class UnusedRecorder implements AudioRecorder {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('the model listing powers both capability-specific selectors', () async {
     var calls = 0;
     final client = MockClient((request) async {
@@ -20,7 +28,10 @@ void main() {
     });
     addTearDown(client.close);
 
-    final result = await SettingsService(client: client).validateKey('fake');
+    final result = await SettingsService(
+      client: client,
+      recorder: UnusedRecorder(),
+    ).validateKey('fake');
 
     expect(calls, 1);
     expect(result.statusCode, 200);

@@ -143,6 +143,24 @@ class _SettingsViewState extends State<SettingsView> {
     );
   }
 
+  Future<void> _saveLiveVocabulary() async {
+    try {
+      await controller.saveLiveVocabulary();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is FormatException
+                  ? error.message
+                  : 'Could not save live transcription settings.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _saveTarget(String value) async {
     final language = value.trim();
     if (language.isEmpty ||
@@ -1010,22 +1028,82 @@ class _SettingsViewState extends State<SettingsView> {
                                   children: [
                                     _heading(
                                       context,
-                                      Icons.science_outlined,
-                                      'Experimental features',
-                                      'Optional advanced features for power users.',
+                                      Icons.mic_outlined,
+                                      'Live transcription',
+                                      'See the transcript while you speak.',
                                     ),
                                     const SizedBox(height: 16),
                                     SwitchListTile(
                                       contentPadding: EdgeInsets.zero,
                                       title: const Text(
-                                        'Live dictation streaming',
+                                        'Enable live transcription',
                                       ),
                                       subtitle: const Text(
-                                        'For dictation, send audio chunks while speaking and type each completed chunk. Translation uses the complete recording. In other apps, use hands-free mode. Streaming uses more API requests and does not polish the complete paragraph.',
+                                        'Streams audio to Gemini while you speak. Use hands-free mode in other apps.',
                                       ),
                                       value: controller.streamPreview,
                                       onChanged: controller.setStreamPreview,
                                     ),
+                                    if (controller.streamPreview) ...[
+                                      const SizedBox(height: 16),
+                                      DropdownButtonFormField<bool>(
+                                        initialValue: controller.liveTyping,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Live output',
+                                        ),
+                                        items: const [
+                                          DropdownMenuItem(
+                                            value: false,
+                                            child: Text('Preview'),
+                                          ),
+                                          DropdownMenuItem(
+                                            value: true,
+                                            child: Text('Live typing'),
+                                          ),
+                                        ],
+                                        onChanged: (value) {
+                                          if (value != null) {
+                                            controller.setLiveTyping(value);
+                                          }
+                                        },
+                                      ),
+                                      SwitchListTile(
+                                        contentPadding: EdgeInsets.zero,
+                                        title: const Text(
+                                          'Format live transcript with system prompt',
+                                        ),
+                                        subtitle: const Text(
+                                          'In live typing, the formatted version goes to the clipboard.',
+                                        ),
+                                        value: controller.formatLive,
+                                        onChanged: controller.setFormatLive,
+                                      ),
+                                      TextField(
+                                        controller:
+                                            controller.liveLanguagesInput,
+                                        autocorrect: false,
+                                        enableSuggestions: false,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Live language codes',
+                                          helperText: 'Optional, e.g. bn-BD, en-US. Leave blank to detect automatically.',
+                                        ),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      TextField(
+                                        controller: controller.vocabularyInput,
+                                        maxLines: 3,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Live vocabulary',
+                                          helperText: 'Optional. Enter one term per line, up to 100 terms.',
+                                        ),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      VeloraButton(
+                                        label: 'Save languages and vocabulary',
+                                        size: VeloraButtonSize.small,
+                                        onPressed: _saveLiveVocabulary,
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),

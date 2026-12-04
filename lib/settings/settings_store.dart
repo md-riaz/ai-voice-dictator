@@ -210,6 +210,18 @@ class SettingsStore {
   }
 
   String language() => _prefs.getString('language') ?? 'auto';
+  static List<String> parseLanguageCodes(String value) {
+    if (value.trim() == 'auto' || value.trim().isEmpty) return [];
+    final codes = value.split(',').map((code) => code.trim()).toSet();
+    final validCode = RegExp(r'^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$');
+    if (codes.length > 10 || codes.any((code) => !validCode.hasMatch(code))) {
+      throw const FormatException(
+        'Enter up to 10 language codes separated by commas.',
+      );
+    }
+    return codes.toList();
+  }
+
   bool typeText() => _prefs.getBool('type_text') ?? false;
   Future<void> setTypeText(bool value) async =>
       _prefs.setBool('type_text', value);
@@ -219,6 +231,27 @@ class SettingsStore {
   bool streamPreview() => _prefs.getBool('stream_preview') ?? false;
   Future<void> setStreamPreview(bool value) async =>
       _prefs.setBool('stream_preview', value);
+  bool liveTyping() => _prefs.getBool('live_typing') ?? false;
+  Future<void> setLiveTyping(bool value) async =>
+      _prefs.setBool('live_typing', value);
+  bool formatLive() => _prefs.getBool('format_live') ?? true;
+  Future<void> setFormatLive(bool value) async =>
+      _prefs.setBool('format_live', value);
+  List<String> liveVocabulary() =>
+      _prefs.getStringList('live_vocabulary') ?? const [];
+  Future<void> setLiveVocabulary(List<String> terms) async {
+    final clean = terms
+        .map((term) => term.trim())
+        .where((term) => term.isNotEmpty)
+        .toSet();
+    if (clean.length > 100 || clean.any((term) => term.length > 100)) {
+      throw const FormatException(
+        'Use up to 100 vocabulary terms of up to 100 characters each.',
+      );
+    }
+    await _prefs.setStringList('live_vocabulary', clean.toList());
+  }
+
   int historyRetention() {
     final days = _prefs.getInt('history_retention_days') ?? 0;
     return [0, 30, 90, 365].contains(days) ? days : 0;
@@ -267,7 +300,11 @@ class SettingsStore {
   }
 
   Future<void> setLanguage(String value) async {
-    await _prefs.setString('language', value);
+    final codes = parseLanguageCodes(value);
+    await _prefs.setString(
+      'language',
+      codes.isEmpty ? 'auto' : codes.join(', '),
+    );
   }
 
   String targetLanguage() => _prefs.getString('target_language') ?? 'English';

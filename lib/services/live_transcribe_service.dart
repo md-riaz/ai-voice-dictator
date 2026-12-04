@@ -1,0 +1,422 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+class LiveTranscribeService {
+  LiveTranscribeService({
+    required String apiKey,
+    required this.model,
+    this.languageCodes = const [],
+    this.customVocabulary = const [],
+    this.onStatus,
+    Future<WebSocket> Function()? connect,
+    this.connectionTimeout = const Duration(seconds: 5),
+    this.drainTimeout = const Duration(seconds: 4),
+    this.rotationInterval = const Duration(minutes: 9, seconds: 30),
+  }) : _connect = connect ?? (() => _openSocket(apiKey, connectionTimeout));
+
+  static const connecting = 'Connecting…';
+  static const listening = 'Listening';
+  static const unavailable = 'Live unavailable — will transcribe at stop';
+  static const _frameBytes = 3200;
+  static const _maxBufferedBytes = _frameBytes * 150;
+  static const _drainSettle = Duration(milliseconds: 500);
+  static const _path =
+      '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+  final String model;
+  final List<String> languageCodes;
+  final List<String> customVocabulary;
+  final void Function(String)? onStatus;
+  final Future<WebSocket> Function() _connect;
+  final Duration connectionTimeout;
+  final Duration drainTimeout;
+  final Duration rotationInterval;
+  final _interim = StreamController<String>.broadcast(sync: true);
+  final _final = StreamController<String>.broadcast(sync: true);
+  final _pending = BytesBuilder();
+
+  _Connection? _connection;
+  Future<void>? _transition;
+  Future<void>? _finishOperation;
+  Timer? _rotateTimer;
+  bool _started = false;
+  bool _acceptAudio = false;
+  bool _ending = false;
+  bool _closed = false;
+  bool _retried = false;
+  bool _failed = false;
+  bool _quotaExceeded = false;
+
+  Stream<String> get interim => _interim.stream;
+  Stream<String> get finalSegment => _final.stream;
+  bool get failed => _failed;
+  bool get quotaExceeded => _quotaExceeded;
+
+  void start() {
+    if (_started || _closed) return;
+    _started = true;
+    _transition = _open();
+  }
+
+  void add(Uint8List bytes) {
+    if (!_started || _ending || _closed) return;
+    if (_pending.length + bytes.length > _maxBufferedBytes) {
+      _unavailable();
+      return;
+    }
+    _pending.add(bytes);
+    if (_acceptAudio && _pending.length >= _frameBytes) _flush(_connection!);
+  }
+
+  Future<void> finish() => _finishOperation ??= _finish();
+
+  Future<void> _finish() async {
+    _ending = true;
+    _rotateTimer?.cancel();
+    await _transition;
+    final connection = _connection;
+    if (connection != null && !await _drain(connection)) _unavailable();
+    stop();
+  }
+
+  void stop() {
+    if (_closed) return;
+    _closed = true;
+    _rotateTimer?.cancel();
+    _pending.clear();
+    _detach();
+    scheduleMicrotask(() {
+      unawaited(_interim.close());
+      unawaited(_final.close());
+    });
+  }
+
+  Future<void> _open() async {
+    if (_closed) return;
+    if (!failed) onStatus?.call(connecting);
+    var abandoned = false;
+    final WebSocket socket;
+    try {
+      socket = await _connect()
+          .then((socket) {
+            if (abandoned || _closed) unawaited(_closeSocket(socket));
+            return socket;
+          })
+          .timeout(
+            connectionTimeout,
+            onTimeout: () {
+              abandoned = true;
+              throw TimeoutException('Live connection timed out.');
+            },
+          );
+    } catch (error) {
+      final status = error is WebSocketException ? error.httpStatusCode : null;
+      if (status == 429) _quotaExceeded = true;
+      await _retryOrStop(
+        transient:
+            error is SocketException ||
+            error is TimeoutException ||
+            status == 408 ||
+            (status != null && status >= 500),
+      );
+      return;
+    }
+    if (_closed) return;
+
+    final connection = _Connection(socket);
+    _connection = connection;
+    connection.subscription = socket.listen(
+      (message) => _receive(connection, message),
+      onError: (Object error) {
+        if (_connection != connection) return;
+        _quotaExceeded |=
+            (error is WebSocketException && error.httpStatusCode == 429) ||
+            _isQuota(socket.closeReason);
+        _disconnected(connection, transient: true);
+      },
+      onDone: () {
+        if (_connection != connection) return;
+        final code = socket.closeCode;
+        _quotaExceeded |= _isQuota(socket.closeReason);
+        _disconnected(
+          connection,
+          transient:
+              code == null ||
+              const {1005, 1006, 1011, 1012, 1013}.contains(code),
+        );
+      },
+    );
+    _send(connection, {
+      'setup': {
+        'model': 'models/$model',
+        'generationConfig': {
+          'responseModalities': ['TEXT'],
+        },
+        'inputAudioTranscription': {
+          'languageCodes': languageCodes,
+          if (customVocabulary.isNotEmpty) 'customVocabulary': customVocabulary,
+        },
+      },
+    });
+
+    if (!await connection.ready.future.timeout(
+      connectionTimeout,
+      onTimeout: () => false,
+    )) {
+      _detach();
+      await _retryOrStop(transient: connection.mayRetry);
+      return;
+    }
+    if (_connection != connection) return;
+
+    _acceptAudio = true;
+    _flush(connection);
+    if (_connection != connection) return;
+    if (!failed) onStatus?.call(listening);
+    if (!_ending) {
+      _rotateTimer = Timer(rotationInterval, () {
+        _transition = _rotate(connection);
+      });
+    }
+  }
+
+  Future<void> _retryOrStop({required bool transient}) async {
+    if (_closed) return;
+    if (transient && !_quotaExceeded && !_retried && !_ending) {
+      _retried = true;
+      await _open();
+    } else {
+      _unavailable();
+    }
+  }
+
+  Future<void> _rotate(_Connection connection) async {
+    final drained = await _drain(connection);
+    if (_closed) return;
+    _detach();
+    if (!drained) {
+      _unavailable();
+    } else if (!_ending || _pending.isNotEmpty) {
+      await _open();
+    }
+  }
+
+  Future<bool> _drain(_Connection connection) async {
+    _acceptAudio = false;
+    final drained = connection.drained = Completer<bool>();
+    _flush(connection, partial: true);
+    if (_connection != connection) return false;
+    if (!connection.sentAudio) return true;
+    _send(connection, {
+      'realtimeInput': {'audioStreamEnd': true},
+    });
+    return drained.future.timeout(drainTimeout, onTimeout: () => false);
+  }
+
+  void _flush(_Connection connection, {bool partial = false}) {
+    final bytes = _pending.takeBytes();
+    var offset = 0;
+    while (_connection == connection && bytes.length - offset >= 2) {
+      final remaining = bytes.length - offset;
+      if (!partial && remaining < _frameBytes) break;
+      final length = remaining >= _frameBytes ? _frameBytes : remaining & ~1;
+      final end = offset + length;
+      connection.sentAudio = true;
+      _send(connection, {
+        'realtimeInput': {
+          'audio': {
+            'data': base64Encode(Uint8List.sublistView(bytes, offset, end)),
+            'mimeType': 'audio/pcm;rate=16000',
+          },
+        },
+      });
+      offset = end;
+    }
+    if (!_closed && offset < bytes.length) {
+      _pending.add(Uint8List.sublistView(bytes, offset));
+    }
+  }
+
+  void _send(_Connection connection, Map<String, Object> json) {
+    try {
+      connection.socket.add(jsonEncode(json));
+    } catch (_) {
+      _disconnected(connection, transient: true);
+    }
+  }
+
+  void _receive(_Connection connection, Object? message) {
+    if (_connection != connection) return;
+    final Object? json;
+    try {
+      json = jsonDecode(
+        message is String ? message : utf8.decode(message as List<int>),
+      );
+    } catch (_) {
+      _disconnected(connection, transient: false);
+      return;
+    }
+    if (json is! Map<String, dynamic>) {
+      _disconnected(connection, transient: false);
+      return;
+    }
+    if (json['error'] case final Map<String, dynamic> error) {
+      _quotaExceeded |=
+          error['code'] == 429 ||
+          error['code'] == 8 ||
+          _isQuota(error['status']) ||
+          _isQuota(error['message']);
+      _disconnected(connection, transient: false);
+      return;
+    }
+    if (json.containsKey('setupComplete') && !connection.ready.isCompleted) {
+      connection.ready.complete(true);
+    }
+    if (json['serverContent'] case final Map<String, dynamic> content) {
+      var transcriptChanged = false;
+      if (content['interimInputTranscription'] case {
+        'text': final String text,
+      }) {
+        connection.interimPending = text.trim().isNotEmpty;
+        transcriptChanged = true;
+        _interim.add(text);
+      }
+      if (content['inputTranscription'] case {'text': final String text}
+          when _connection == connection) {
+        connection.interimPending = false;
+        transcriptChanged = true;
+        if (!failed && text.trim().isNotEmpty) _final.add(text);
+      }
+      final drained = connection.drained;
+      if (drained == null || drained.isCompleted) return;
+      final turnEnded =
+          (content['turnComplete'] == true ||
+              content['generationComplete'] == true) &&
+          content['interactionStatus'] != 'IN_PROGRESS';
+      if (!transcriptChanged && !turnEnded) return;
+      connection.settle?.cancel();
+      if (turnEnded || content['inputTranscription'] != null) {
+        connection.drainBoundary = true;
+      }
+      if (connection.drainBoundary && !connection.interimPending) {
+        // shortcut: the API does not correlate end-of-audio with a response;
+        // wait for independently delivered final text until it offers an acknowledgment.
+        connection.settle = Timer(_drainSettle, () => drained.complete(true));
+      }
+    }
+  }
+
+  void _disconnected(_Connection connection, {required bool transient}) {
+    if (_connection != connection) return;
+    connection.mayRetry = transient;
+    final opening = !connection.ready.isCompleted;
+    final draining = connection.drained != null;
+    _detach();
+    if (opening || draining) return;
+    if (connection.sentAudio) _markFailed();
+    _transition = _retryOrStop(transient: transient);
+  }
+
+  void _markFailed() {
+    if (_failed) return;
+    _failed = true;
+    onStatus?.call(unavailable);
+  }
+
+  void _unavailable() {
+    _markFailed();
+    stop();
+  }
+
+  void _detach() {
+    _acceptAudio = false;
+    _rotateTimer?.cancel();
+    final connection = _connection;
+    _connection = null;
+    if (connection == null) return;
+    connection.settle?.cancel();
+    if (!connection.ready.isCompleted) connection.ready.complete(false);
+    final drained = connection.drained;
+    if (drained != null && !drained.isCompleted) drained.complete(false);
+    unawaited(connection.subscription?.cancel().catchError((Object _) {}));
+    unawaited(_closeSocket(connection.socket));
+  }
+
+  static bool _isQuota(Object? reason) =>
+      reason is String &&
+      RegExp(
+        r'\b429\b|quota|resource.exhausted|rate limit',
+        caseSensitive: false,
+      ).hasMatch(reason);
+
+  static Future<WebSocket> _openSocket(String key, Duration timeout) async {
+    final url = Uri(
+      scheme: 'wss',
+      host: 'generativelanguage.googleapis.com',
+      path: _path,
+    );
+    final client = HttpClient()..connectionTimeout = timeout;
+    var timedOut = false;
+    Future<WebSocket> open(Uri url, {Map<String, String>? headers}) async {
+      final socket = await WebSocket.connect(
+        url.toString(),
+        headers: headers,
+        customClient: client,
+        maxPayloadLength: 1024 * 1024,
+      );
+      if (timedOut) {
+        unawaited(_closeSocket(socket));
+      } else {
+        socket.pingInterval = const Duration(seconds: 10);
+      }
+      return socket;
+    }
+
+    try {
+      return await (() async {
+        try {
+          return await open(url, headers: {'x-goog-api-key': key});
+        } on WebSocketException catch (error) {
+          // Dart's networking timeline records the full URL when enabled.
+          if (HttpClient.enableTimelineLogging ||
+              !const {400, 401, 403}.contains(error.httpStatusCode)) {
+            rethrow;
+          }
+          return open(url.replace(queryParameters: {'key': key}));
+        }
+      })().timeout(
+        timeout,
+        onTimeout: () {
+          timedOut = true;
+          throw TimeoutException('Live connection timed out.');
+        },
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<void> _closeSocket(WebSocket socket) async {
+    try {
+      await socket.close(WebSocketStatus.normalClosure);
+    } catch (_) {
+      // A socket that has already failed can throw while closing.
+    }
+  }
+}
+
+class _Connection {
+  _Connection(this.socket);
+
+  final WebSocket socket;
+  final ready = Completer<bool>();
+  Completer<bool>? drained;
+  StreamSubscription<dynamic>? subscription;
+  Timer? settle;
+  bool sentAudio = false;
+  bool mayRetry = true;
+  bool interimPending = false;
+  bool drainBoundary = false;
+}

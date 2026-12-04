@@ -19,7 +19,7 @@ class FloatingHudOverlay extends StatelessWidget {
       HudState.preparing => (
         const Color(0xFFF59E0B),
         Icons.mic_none,
-        'Please wait before speaking…',
+        message.isEmpty ? 'Please wait before speaking…' : message,
       ),
       HudState.listening => (
         const Color(0xFF4F46E5),
