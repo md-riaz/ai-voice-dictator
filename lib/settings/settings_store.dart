@@ -267,18 +267,12 @@ class SettingsStore {
   bool typeText() => _prefs.getBool('type_text') ?? false;
   Future<void> setTypeText(bool value) async =>
       _prefs.setBool('type_text', value);
-  bool restoreClipboard() => _prefs.getBool('restore_clipboard') ?? true;
+  bool restoreClipboard() => _prefs.getBool('restore_clipboard') ?? false;
   Future<void> setRestoreClipboard(bool value) async =>
       _prefs.setBool('restore_clipboard', value);
-  bool streamPreview() => _prefs.getBool('stream_preview') ?? false;
+  bool streamPreview() => _prefs.getBool('stream_preview') ?? true;
   Future<void> setStreamPreview(bool value) async =>
       _prefs.setBool('stream_preview', value);
-  bool liveTyping() => _prefs.getBool('live_typing') ?? false;
-  Future<void> setLiveTyping(bool value) async =>
-      _prefs.setBool('live_typing', value);
-  bool formatLive() => _prefs.getBool('format_live') ?? true;
-  Future<void> setFormatLive(bool value) async =>
-      _prefs.setBool('format_live', value);
   List<String> liveVocabulary() =>
       _prefs.getStringList('live_vocabulary') ?? const [];
   Future<void> setLiveVocabulary(List<String> terms) async {

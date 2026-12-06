@@ -130,29 +130,34 @@ class DictationService {
       } on FormatException {
         languageCodes = const [];
       }
+      final typing = !translate;
       final transport =
           createLiveTransport?.call(update) ??
           LiveTranscribeService(
             apiKey: key,
-            model: settings.liveModel(),
+            model: SettingsStore.defaultLiveModel,
             languageCodes: languageCodes,
             customVocabulary: settings.liveVocabulary(),
+            manualActivity: true,
+            splitOnPauses: typing,
             onStatus: update,
           );
-      final live = _LiveDictation(
-        transport,
-        typing: !translate && settings.liveTyping(),
-      );
-      transport.interim.listen(
-        (partial) =>
-            update(live.text.isEmpty ? partial : '${live.text} $partial'),
-      );
+      final live = _LiveDictation(transport, typing: typing);
+      if (!typing) {
+        transport.interim.listen((partial) {
+          if (!transport.failed) {
+            update(live.text.isEmpty ? partial : '${live.text} $partial');
+          }
+        });
+      }
       transport.finalSegment.listen((segment) {
         if (generation != _generation || segment.trim().isEmpty) return;
         final delta = live.text.isEmpty ? segment.trim() : ' ${segment.trim()}';
         live.text += delta;
-        update(live.text);
-        if (!live.typing) return;
+        if (!live.typing) {
+          update(live.text);
+          return;
+        }
         live.delivery = live.delivery.then((_) async {
           if (generation != _generation || live.deliveryFailed) return;
           try {
@@ -283,42 +288,36 @@ class DictationService {
       _gemini = service;
       Duration? geminiRequest;
       var text = '';
-      String? clipboardText;
       var needsBatch = !liveComplete;
       var requestLimit = geminiMaxRequests;
       final target = settings.targetLanguage();
       if (liveComplete) {
         text = live.text.trim();
-        if (_translate || settings.formatLive()) {
+        if (_translate) {
           final requestClock = Stopwatch()..start();
-          onLivePreview?.call(_translate ? 'Translating…' : 'Formatting…');
+          onLivePreview?.call('Translating…');
           requestLimit--;
           try {
-            final formatted =
+            final translated =
                 await (formatTranscript ?? service.formatTranscript)(
                   text,
-                  targetLanguage: _translate ? target : null,
+                  targetLanguage: target,
                 );
             _checkCancelled(generation);
-            if (live.typing) {
-              clipboardText = formatted;
-            } else {
-              text = formatted;
-            }
+            text = translated;
           } catch (error) {
             _checkCancelled(generation);
-            if (_translate &&
-                error is DictationException &&
-                error.code == 'quota_exceeded') {
+            if (error is DictationException && error.code == 'quota_exceeded') {
               rethrow;
             }
-            needsBatch = _translate;
+            needsBatch = true;
             audit('live text processing failed (${error.runtimeType})');
           }
           geminiRequest = requestClock.elapsed;
         }
       }
       if (needsBatch) {
+        if (live != null) onLivePreview?.call('Transcribing full recording…');
         if (recording.file.lengthSync() <=
             GeminiDictationService.maxAudioBytes) {
           await shortenInternalPauses(recording.file);
@@ -363,7 +362,7 @@ class DictationService {
         if (clipboardSaved) return true;
         _checkCancelled(generation);
         try {
-          await desktop.copyTranscript(clipboardText ?? text);
+          await desktop.copyTranscript(text);
           clipboardSaved = true;
         } catch (_) {
           clipboardSaved = false;
@@ -379,7 +378,7 @@ class DictationService {
             : 'Transcript saved in history. Clipboard unavailable.',
       );
 
-      if (!restoreClipboard || clipboardText != null) await saveClipboard();
+      if (!restoreClipboard) await saveClipboard();
       _checkCancelled(generation);
       try {
         historyId = await settings.addHistory(
@@ -405,12 +404,15 @@ class DictationService {
       if (live?.deliveryAttempted == true || live?.deliveryFailed == true) {
         final copied = await saveClipboard();
         _checkCancelled(generation);
-        throw StateError(
+        throw DictationException(
+          'live_delivery_fallback',
           copied
-              ? 'Live typing was interrupted. The complete transcript is on the clipboard.'
+              ? historySaveFailed
+                    ? 'Copied to clipboard; history save failed.'
+                    : 'Full transcript copied to clipboard.'
               : historySaveFailed
-              ? 'Live typing was interrupted. The complete transcript could not be saved.'
-              : 'Live typing was interrupted. The complete transcript is in history. Clipboard unavailable.',
+              ? 'Could not save or copy the full transcript.'
+              : 'Full transcript saved to history only.',
         );
       }
       await _checkPasswordField();

@@ -203,6 +203,83 @@ void main() {
     expect(service.quotaExceeded, isFalse);
   });
 
+  testWidgets(
+    'manual activity requires a fresh final and generation complete',
+    (tester) async {
+      final socket = _FakeSocket();
+      final service = LiveTranscribeService(
+        apiKey: 'test-key',
+        model: 'gemini-3.5-transcribe-live',
+        manualActivity: true,
+        connect: () async => socket,
+      );
+      service.start();
+      await tester.pump();
+      expect(socket.sent.single['setup']['realtimeInputConfig'], {
+        'automaticActivityDetection': {'disabled': true},
+      });
+      socket.receive({'setupComplete': {}});
+      await tester.pump();
+      service.add(_pcm(100, 1));
+      socket.content(segment: 'earlier text');
+      final finishing = service.finish();
+      await tester.pump();
+      expect(socket.sent[1], {
+        'realtimeInput': {'activityStart': <String, Object>{}},
+      });
+      expect(socket.audio, [_pcm(100, 1)]);
+      expect(socket.sent.last, {
+        'realtimeInput': {'activityEnd': <String, Object>{}},
+      });
+      socket.content(generationComplete: true);
+      await tester.pump();
+      expect(socket.closed, isFalse);
+      socket.content(segment: 'last words');
+      await tester.pump();
+      expect(socket.closed, isFalse);
+      socket.content(generationComplete: true);
+      await finishing;
+
+      expect(socket.closed, isTrue);
+      expect(service.failed, isFalse);
+    },
+  );
+
+  testWidgets('manual typing commits a pause, then drains remaining speech', (
+    tester,
+  ) async {
+    final socket = _FakeSocket();
+    final service = LiveTranscribeService(
+      apiKey: 'test-key',
+      model: 'gemini-3.5-transcribe-live',
+      manualActivity: true,
+      splitOnPauses: true,
+      connect: () async => socket,
+    );
+    final finals = <String>[];
+    service.finalSegment.listen(finals.add);
+    service.start();
+    await tester.pump();
+    socket.receive({'setupComplete': {}});
+    await tester.pump();
+    service.add(_pcm(3200, 1));
+    service.add(_pcm(19200, 0));
+    expect(socket.sent.last['realtimeInput'], {'activityEnd': {}});
+    service.add(_pcm(3200, 2));
+    expect(socket.audio.last, _pcm(3200, 0));
+    socket.content(segment: 'first', generationComplete: true);
+    await tester.pump();
+    expect(finals, ['first']);
+    expect(socket.audio.last, _pcm(3200, 2));
+    final finishing = service.finish();
+    await tester.pump();
+    expect(socket.sent.last['realtimeInput'], {'activityEnd': {}});
+    socket.content(segment: 'second', generationComplete: true);
+    await finishing;
+    expect(finals, ['first', 'second']);
+    expect(service.failed, isFalse);
+  });
+
   testWidgets('missing finish acknowledgment requires batch recovery', (
     tester,
   ) async {
@@ -270,16 +347,15 @@ class _FakeSocket extends Stream<dynamic> implements WebSocket {
     String? segment,
     String? endOffset,
     bool done = false,
+    bool generationComplete = false,
   }) {
     receive({
       'serverContent': {
         if (interim != null) 'interimInputTranscription': {'text': interim},
         if (segment != null)
-          'inputTranscription': {
-            'text': segment,
-            'endOffset': ?endOffset,
-          },
+          'inputTranscription': {'text': segment, 'endOffset': ?endOffset},
         if (done) 'turnComplete': true,
+        if (generationComplete) 'generationComplete': true,
       },
     });
   }

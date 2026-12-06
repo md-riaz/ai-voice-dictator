@@ -32,11 +32,6 @@ class FakeSettings implements SettingsStore {
   bool restoreClipboard() => false;
   @override
   bool streamPreview() => false;
-  bool liveTypingEnabled = false;
-  @override
-  bool liveTyping() => liveTypingEnabled;
-  @override
-  bool formatLive() => true;
   @override
   Future<int> addHistory(
     String text,
@@ -143,7 +138,7 @@ class FakeLiveTransport extends LiveTranscribeService {
   final List<String> segments;
   @override
   final bool failed;
-  final _interim = StreamController<String>();
+  final _interim = StreamController<String>.broadcast();
   final _final = StreamController<String>();
   @override
   Stream<String> get interim => _interim.stream;
@@ -391,38 +386,38 @@ void main() {
     expect(await file.exists(), isFalse);
   });
 
-  for (final formatError in <Object?>[
-    null,
-    StateError('bad response'),
-    TimeoutException('late'),
-  ]) {
-    test('inserts preview once after formatting result $formatError', () async {
+  test(
+    'types final segments once without HUD text or a follow-up request',
+    () async {
       final dir = await Directory.systemTemp.createTemp('dictation_test');
       addTearDown(() => dir.delete(recursive: true));
       final file = File('${dir.path}/audio.wav');
       await file.writeAsBytes(List.filled(9000, 1));
       final settings = FakeSettings();
+      final preview = <String>[];
       final service = DictationService(
         settings,
         FakeAudio(file),
         FakeDesktop(settings.events),
-        createLiveTransport: (_) => FakeLiveTransport(['hello', 'world']),
+        createLiveTransport: (_) => FakeLiveTransport(['Hello,', 'world?']),
         formatTranscript: (text, {targetLanguage}) async {
-          expect(text, 'hello world');
-          if (formatError != null) throw formatError;
-          return 'Hello, world.';
+          fail('Live dictation must not send a text request.');
         },
-      )..onLivePreview = (_) {};
+        transcribe: (_, _, _, _, _, _) async {
+          fail('Successful live dictation must not send batch audio.');
+        },
+      )..onLivePreview = preview.add;
       await service.start();
       await service.finish();
-      final text = formatError == null ? 'Hello, world.' : 'hello world';
+      expect(preview, isEmpty);
       expect(settings.events, [
-        'copy:$text',
-        'history:$text',
-        'paste:$text:42',
+        'type:Hello,',
+        'type: world?',
+        'copy:Hello, world?',
+        'history:Hello, world?',
       ]);
-    });
-  }
+    },
+  );
 
   for (final translationFails in [false, true]) {
     test(
@@ -432,7 +427,7 @@ void main() {
         addTearDown(() => dir.delete(recursive: true));
         final file = File('${dir.path}/audio.wav');
         await file.writeAsBytes(List.filled(9000, 1));
-        final settings = FakeSettings()..liveTypingEnabled = true;
+        final settings = FakeSettings();
         final preview = <String>[];
         var audioRequests = 0;
         final service = DictationService(
@@ -455,7 +450,11 @@ void main() {
         )..onLivePreview = preview.add;
         await service.start(translate: true);
         await service.finish();
-        expect(preview, ['Bonjour', 'Translating…']);
+        expect(preview, [
+          'Bonjour',
+          'Translating…',
+          if (translationFails) 'Transcribing full recording…',
+        ]);
         expect(audioRequests, translationFails ? 1 : 0);
         final text = translationFails ? 'Hello from audio.' : 'Hello.';
         expect(settings.events, [
@@ -472,19 +471,27 @@ void main() {
     addTearDown(() => dir.delete(recursive: true));
     final file = File('${dir.path}/audio.wav');
     await file.writeAsBytes(List.filled(9000, 1));
-    final settings = FakeSettings()..liveTypingEnabled = true;
+    final settings = FakeSettings();
     final desktop = FakeDesktop(settings.events);
     final service = DictationService(
       settings,
       FakeAudio(file),
       desktop,
       createLiveTransport: (_) => FakeLiveTransport(['hello']),
-      formatTranscript: (_, {targetLanguage}) async => 'Hello.',
     )..onLivePreview = (_) {};
     await service.start();
     desktop.target = 43;
-    await expectLater(service.finish(), throwsStateError);
-    expect(settings.events, ['copy:Hello.', 'history:hello']);
+    await expectLater(
+      service.finish(),
+      throwsA(
+        isA<DictationException>().having(
+          (error) => error.message,
+          'message',
+          'Full transcript copied to clipboard.',
+        ),
+      ),
+    );
+    expect(settings.events, ['copy:hello', 'history:hello']);
   });
 
   test(
@@ -494,7 +501,7 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
       final file = File('${dir.path}/audio.wav');
       await file.writeAsBytes(List.filled(9000, 1));
-      final settings = FakeSettings()..liveTypingEnabled = true;
+      final settings = FakeSettings();
       final desktop = FakeDesktop(settings.events)
         ..copyFails = true
         ..typingFails = true;
@@ -509,10 +516,10 @@ void main() {
       await expectLater(
         service.finish(),
         throwsA(
-          isA<StateError>().having(
+          isA<DictationException>().having(
             (error) => error.message,
             'message',
-            contains('in history'),
+            'Full transcript saved to history only.',
           ),
         ),
       );

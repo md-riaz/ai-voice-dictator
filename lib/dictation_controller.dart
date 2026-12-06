@@ -195,6 +195,10 @@ class DictationController extends VeloraController {
         dictation.onLivePreview = liveEnabled
             ? (text) {
                 if (_cancelRequested) return;
+                if (text == LiveTranscribeService.unavailable) {
+                  if (processing) return;
+                  text = 'Recording… live unavailable';
+                }
                 final display = text.trim().replaceAll(RegExp(r'\s+'), ' ');
                 final characters = display.characters;
                 message.value = characters.length > 96
@@ -328,7 +332,8 @@ class DictationController extends VeloraController {
                 .toString()
                 .replaceFirst('Bad state: ', '')
                 .replaceFirst('Exception: ', '');
-      if (dictation.historySaveFailed) {
+      if (dictation.historySaveFailed &&
+          !(e is DictationException && e.code == 'live_delivery_fallback')) {
         message.value += ' History could not be saved.';
       }
       await desktop.updateHud(hud.value.name, message.value, seconds.value);

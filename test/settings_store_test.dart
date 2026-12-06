@@ -6,6 +6,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  for (final saved in [null, false, true]) {
+    test('live and clipboard defaults preserve saved value $saved', () async {
+      SharedPreferences.setMockInitialValues({
+        'stream_preview': ?saved,
+        'restore_clipboard': ?saved,
+      });
+      sqfliteFfiInit();
+      final directory = await Directory.systemTemp.createTemp('live_default_');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = SettingsStore();
+      await store.initialize(databasePath: '${directory.path}/history.sqlite');
+      addTearDown(store.close);
+      expect(store.streamPreview(), saved ?? true);
+      expect(store.restoreClipboard(), saved ?? false);
+    });
+  }
+
   test('validates and trims target language before storing it', () async {
     SharedPreferences.setMockInitialValues({
       'target_language': 'English\nOther',

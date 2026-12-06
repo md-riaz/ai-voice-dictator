@@ -26,10 +26,6 @@ class FakeSettings implements SettingsStore {
   @override
   String liveModel() => savedLiveModel;
   @override
-  bool liveTyping() => false;
-  @override
-  bool formatLive() => true;
-  @override
   List<String> liveVocabulary() => const [];
   @override
   Future<void> setLiveModel(String value) async => savedLiveModel = value;
@@ -371,7 +367,7 @@ void main() {
     expect(controller.pageLoading, false);
     expect(controller.devices, isEmpty);
   });
-  testWidgets('playground focus allows a dictation shortcut', (tester) async {
+  testWidgets('Home autofocuses the playground for dictation', (tester) async {
     final settings = FakeSettings();
     final service = PlaygroundDictation();
     final dictation = DictationController(
@@ -400,8 +396,6 @@ void main() {
     );
     await tester.ensureVisible(field);
     await tester.pumpAndSettle();
-    await tester.tap(field);
-    await tester.pump();
     expect(dictation.playgroundFocused, true);
     await tester.enterText(field, 'Draft');
     expect(dictation.insertPlayground?.call(' transcript'), true);
@@ -409,13 +403,13 @@ void main() {
     expect(find.text('Draft transcript'), findsOneWidget);
     await tester.tap(find.text('Setup'));
     await tester.pumpAndSettle();
+    expect(dictation.playgroundFocused, false);
     await tester.tap(find.text('Home').first);
     await tester.pumpAndSettle();
     await tester.ensureVisible(field);
     await tester.pumpAndSettle();
     expect(find.text('Draft transcript'), findsOneWidget);
-    await tester.tap(field);
-    await tester.pump();
+    expect(dictation.playgroundFocused, true);
     await dictation.handleShortcut('holdStart');
     expect(service.started, true);
     await dictation.handleShortcut('cancel');
@@ -564,7 +558,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('No dictation stats yet'), findsOneWidget);
   });
-  testWidgets('stream preview toggle can be changed in setup', (tester) async {
+  testWidgets('Setup offers a single live transcription toggle', (
+    tester,
+  ) async {
     final store = FakeSettings();
     final controller = SettingsController(
       store: store,
@@ -580,7 +576,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Setup'));
     await tester.pumpAndSettle();
-    final toggle = find.text('Enable live transcription');
+    final toggle = find.text('Live transcription');
     await tester.scrollUntilVisible(
       toggle,
       250,
@@ -592,6 +588,26 @@ void main() {
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(store.savedStreamPreview, true);
+    final troubleshooting = find.text('Troubleshooting');
+    await tester.scrollUntilVisible(
+      troubleshooting,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Type text instead of pasting'), findsNothing);
+    await tester.tap(troubleshooting);
+    await tester.pumpAndSettle();
+    expect(find.text('Type text instead of pasting'), findsOneWidget);
+    for (final removedSetting in [
+      'Live output',
+      'Live model',
+      'Live language codes',
+      'Live vocabulary',
+      'Format live transcript with system prompt',
+    ]) {
+      expect(find.text(removedSetting), findsNothing);
+    }
   });
   testWidgets('clear history requires confirmation', (tester) async {
     final store = FakeSettings();

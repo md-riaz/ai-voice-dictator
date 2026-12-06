@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:ai_voice_dictator/dictation_controller.dart';
 import 'package:ai_voice_dictator/services/desktop_service.dart';
 import 'package:ai_voice_dictator/services/dictation_service.dart';
+import 'package:ai_voice_dictator/services/live_transcribe_service.dart';
 import 'package:ai_voice_dictator/settings/settings_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_voice_dictator/ui/floating_hud.dart';
@@ -169,6 +170,35 @@ void main() {
       await controller.cancel();
     },
   );
+  testWidgets('live failure keeps the HUD in the current recording phase', (
+    tester,
+  ) async {
+    final service = SlowFinish();
+    final controller = DictationController(
+      service,
+      LiveSettings(),
+      FakeDesktop(),
+    );
+    await controller.toggle();
+    service.onLivePreview!(LiveTranscribeService.unavailable);
+    expect(controller.hud.value, HudState.listening);
+    expect(controller.message.value, 'Recording… live unavailable');
+
+    final finishing = controller.toggle();
+    await tester.pump();
+    service.onLivePreview!(LiveTranscribeService.unavailable);
+    expect(controller.message.value, 'Finishing transcription…');
+    service.onLivePreview!('Transcribing full recording…');
+    expect(controller.hud.value, HudState.writing);
+    expect(controller.message.value, 'Transcribing full recording…');
+
+    service.done.complete();
+    await finishing;
+    expect(controller.hud.value, HudState.success);
+    expect(controller.message.value, isEmpty);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
   testWidgets('a new recording can start while the success overlay is shown', (
     tester,
   ) async {

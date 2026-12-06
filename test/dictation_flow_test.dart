@@ -229,12 +229,13 @@ void main() {
     final desktop = FlowDesktop();
     await runFlow(desktop);
     expect(desktop.pasted, 'Hello world.');
-    expect(desktop.restoredClipboard, isTrue);
-    expect(desktop.copied, isNull);
+    expect(desktop.restoredClipboard, isFalse);
+    expect(desktop.copied, 'Hello world.');
     expect((await settings.history()).single.text, 'Hello world.');
     expect(await file.exists(), false);
   });
   test('typing mode preserves clipboard and history without pasting', () async {
+    await settings.setRestoreClipboard(true);
     await settings.setTypeText(true);
     final desktop = FlowDesktop();
     await runFlow(desktop);
@@ -244,9 +245,11 @@ void main() {
     expect((await settings.history()).single.text, 'Hello world.');
   });
   test('preserves multiline text in history and paste', () async {
+    await settings.setRestoreClipboard(true);
     final desktop = FlowDesktop();
     await runFlow(desktop, transcript: 'First line.\nSecond line.');
     expect(desktop.pasted, 'First line.\nSecond line.');
+    expect(desktop.restoredClipboard, isTrue);
     expect(desktop.copied, isNull);
     expect((await settings.history()).single.text, desktop.pasted);
   });
@@ -255,7 +258,7 @@ void main() {
     final desktop = FlowDesktop();
     await runFlow(desktop, transcript: 'First line.\nSecond line.');
     expect(desktop.typed, 'First line.\nSecond line.');
-    expect(desktop.copied, isNull);
+    expect(desktop.copied, desktop.typed);
   });
   test('falls back to typing when paste was not dispatched', () async {
     final desktop = FlowDesktop()..pasteFailure = const PasteNotDispatched();
@@ -279,7 +282,7 @@ void main() {
     final desktop = FlowDesktop();
     await runFlow(desktop, onTranscribe: () => desktop.target = 456);
     expect(desktop.pasted, 'Hello world.');
-    expect(desktop.copied, isNull);
+    expect(desktop.copied, desktop.pasted);
     expect((await settings.history()).single.text, 'Hello world.');
     expect(await file.exists(), false);
   });
@@ -346,7 +349,7 @@ void main() {
       );
       expect(inserted, 'Hello world.');
       expect(desktop.pasted, isNull);
-      expect(desktop.copied, isNull);
+      expect(desktop.copied, inserted);
       expect((await settings.history()).single.text, 'Hello world.');
     },
   );

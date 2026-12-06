@@ -99,6 +99,7 @@ extension _HomePage on _SettingsViewState {
                 child: TextField(
                   key: const ValueKey('dictation-playground'),
                   controller: _playground,
+                  autofocus: true,
                   minLines: 5,
                   maxLines: 8,
                   decoration: const InputDecoration(

@@ -110,10 +110,6 @@ extension _SetupPage on _SettingsViewState {
             ),
             const SizedBox(height: 20),
             _modelPicker(),
-            if (controller.streamPreview) ...[
-              const SizedBox(height: 20),
-              _modelPicker(live: true),
-            ],
           ],
         ),
       ),
@@ -305,22 +301,8 @@ extension _SetupPage on _SettingsViewState {
         padding: const EdgeInsets.all(24),
         child: SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Type text instead of pasting'),
-          subtitle: const Text(
-            'Try this for fields that block paste. Check the focused field; typing and paste cannot be verified in every app.',
-          ),
-          value: controller.typeText,
-          onChanged: controller.setTypeText,
-        ),
-      ),
-      const SizedBox(height: 16),
-      VeloraCard(
-        elevated: false,
-        color: colors.surfaceContainerLowest,
-        padding: const EdgeInsets.all(24),
-        child: SwitchListTile(
-          contentPadding: EdgeInsets.zero,
           title: const Text('Restore previous clipboard after paste'),
+          subtitle: const Text('Off: keep the transcript on the clipboard.'),
           value: controller.restoreClipboard,
           onChanged: controller.setRestoreClipboard,
         ),
@@ -350,79 +332,34 @@ extension _SetupPage on _SettingsViewState {
         elevated: false,
         color: colors.surfaceContainerLowest,
         padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Live transcription'),
+          subtitle: const Text(
+            'On: type as you speak. Off: insert when you stop. In other apps, use hands-free mode for live typing.',
+          ),
+          value: controller.streamPreview,
+          onChanged: controller.setStreamPreview,
+        ),
+      ),
+      const SizedBox(height: 16),
+      VeloraCard(
+        elevated: false,
+        color: colors.surfaceContainerLowest,
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+        child: ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          shape: const Border(),
+          collapsedShape: const Border(),
+          title: const Text('Troubleshooting'),
           children: [
-            _heading(
-              context,
-              Icons.mic_outlined,
-              'Live transcription',
-              'See the transcript while you speak.',
-            ),
-            const SizedBox(height: 16),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Enable live transcription'),
-              subtitle: const Text(
-                'Streams audio to Gemini while you speak. Use hands-free mode in other apps.',
-              ),
-              value: controller.streamPreview,
-              onChanged: controller.setStreamPreview,
+              title: const Text('Type text instead of pasting'),
+              subtitle: const Text('Try this if an app ignores pasted text.'),
+              value: controller.typeText,
+              onChanged: controller.setTypeText,
             ),
-            if (controller.streamPreview) ...[
-              const SizedBox(height: 16),
-              DropdownButtonFormField<bool>(
-                initialValue: controller.liveTyping,
-                decoration: const InputDecoration(labelText: 'Live output'),
-                items: const [
-                  DropdownMenuItem(value: false, child: Text('Preview')),
-                  DropdownMenuItem(value: true, child: Text('Live typing')),
-                ],
-                onChanged: (value) {
-                  if (value != null) {
-                    controller.setLiveTyping(value);
-                  }
-                },
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'The translation shortcut always previews the source text and inserts the translation after you stop.',
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Format live transcript with system prompt'),
-                subtitle: const Text(
-                  'In live typing, the formatted version goes to the clipboard.',
-                ),
-                value: controller.formatLive,
-                onChanged: controller.setFormatLive,
-              ),
-              TextField(
-                controller: controller.liveLanguagesInput,
-                autocorrect: false,
-                enableSuggestions: false,
-                decoration: const InputDecoration(
-                  labelText: 'Live language codes',
-                  helperText: 'Optional, e.g. bn-BD, en-US. Leave blank to detect automatically.',
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller.vocabularyInput,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Live vocabulary',
-                  helperText:
-                      'Optional. Enter one term per line, up to 100 terms.',
-                ),
-              ),
-              const SizedBox(height: 12),
-              VeloraButton(
-                label: 'Save languages and vocabulary',
-                size: VeloraButtonSize.small,
-                onPressed: _saveLiveVocabulary,
-              ),
-            ],
           ],
         ),
       ),

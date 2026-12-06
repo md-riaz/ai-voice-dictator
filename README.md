@@ -60,15 +60,45 @@ The app's Dart entry point is `lib/main.dart`; `lib/dictation_controller.dart` c
 
 To publish a new Windows release, update `version` in `pubspec.yaml`, push the change, and run **Windows release** from the repository's Actions tab. The workflow uses the version before the `+` build number as the Git tag and creates an installer; existing tags are rejected.
 
+### Live transcription latency benchmark
+
+Use a short **synthetic speech** clip (ideally 5–10 seconds with no leading silence). The benchmark sends the clip to Gemini through the app's live service at real-time speed. It reports audio start to first text (interim or final), including connection setup, and clip end to confirmed finalization. It does not measure the microphone, hotkey, UI, paste, formatting, or batch fallback.
+
+Set `GEMINI_API_KEY` in your shell to a separate test key. The benchmark does not read saved app credentials or print the transcript. Supply raw 16 kHz mono signed 16-bit little-endian PCM (up to 30 seconds). For example, if you already have FFmpeg and a synthetic Bengali WAV outside the repository:
+
+```powershell
+ffmpeg -i "$env:TEMP\synthetic-bengali.wav" -ar 16000 -ac 1 -f s16le "$env:TEMP\synthetic-bengali.pcm"
+dart tool/live_transcription_benchmark.dart "$env:TEMP\synthetic-bengali.pcm" gemini-3.5-transcribe-live bn-BD
+```
+
+Run it a few times to see how latency varies. An incomplete live session exits nonzero instead of reporting a misleading time; live requests may consume Gemini quota.
+
+### Live transcription integration test
+
+Use a synthetic English clip saying “The purple elephant is walking,” followed by two seconds of silence, then “The silver bicycle is outside,” followed by at least one second of silence. Set `GEMINI_LIVE_TEST_PCM` to the absolute path of the raw 16 kHz mono s16le PCM file. Use a separate, temporary Gemini key; the test does not read the app's saved key or print the transcript.
+
+```powershell
+$key = Read-Host 'Temporary Gemini API key' -AsSecureString
+try {
+    $env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', $key).Password
+    flutter test --no-pub -d windows integration_test/live_transcription_test.dart
+} finally {
+    Remove-Item Env:GEMINI_API_KEY -ErrorAction SilentlyContinue
+    $key.Dispose()
+}
+```
+
+The test skips unless both environment variables are set. It checks that the live typing transport commits the first phrase before stop and returns both phrases at completion. It does not test microphone capture, shortcuts, or UI insertion. It can consume Gemini quota.
+
 ## Use
 
 On first launch, open Setup, save a Gemini API key, and select and test a microphone. Home includes a playground: click its text box before dictating. Hold Ctrl+Win to dictate, or Ctrl+Win+Alt to translate, and release to finish. Press Ctrl+Win+Space to start hands-free and press it again to finish. Esc cancels recording or processing. A separate non-activating overlay shows progress while the main window stays open. Use the close button or tray menu to keep the app in the system tray, reopen it, pause/resume, or exit.
 
 Audio processing automatically shortens detected low-energy pauses over 1.5 seconds while retaining 400 ms after and 250 ms before speech. Low-contrast audio is left unchanged. Energy detection cannot reliably distinguish quiet speech from noise and may remove quiet speech. Processing happens locally; the resulting audio is sent to Gemini through the existing transcription flow.
 
-Setup offers live transcription through Gemini. Preview shows the transcript while you speak and inserts it after you stop. Live typing inserts each final segment as it arrives and saves the raw transcript in history. When formatting is enabled, Live typing copies the formatted version to the clipboard. In other applications, use the hands-free shortcut (Ctrl+Win+Space) to release the modifiers while typing. If live transcription fails, the app transcribes the temporary full recording. When typing already began, the recovery transcript goes to history and the clipboard. Cancelling stops delivery and deletes the temporary recording when capture ends.
+Setup has one Live transcription switch, on by default unless you previously turned it off. Off inserts the transcript after you stop. On types each final segment as it arrives and saves the raw transcript in history. In other applications, use the hands-free shortcut (Ctrl+Win+Space) to release the modifiers while typing. If live transcription fails, the app transcribes the full recording after you stop. If typing already began, the recovery transcript goes to history and the clipboard to avoid inserting duplicate text. Cancelling stops delivery and deletes the temporary recording when capture ends.
 
-With live transcription enabled, the translation shortcut previews the source language and inserts the translation after you stop, even when Live typing is selected. If text translation fails, the batch model can translate the full recording.
+With live transcription enabled, the translation shortcut previews the source language and inserts the translation after you stop. If text translation fails, the batch model can translate the full recording.
 
 ### Recording and request limits
 
@@ -78,6 +108,6 @@ Connecting to Gemini has a 25-second timeout. The initial response and non-strea
 
 Stats provide weekly, monthly and all-time totals, a 181-day activity view, a current streak, and a daily word chart (the latest 7 days for this week or 30 days for other periods). Dictation and translation modes are recorded with each session. Stats use retained local history and change when that history is deleted. Time saved compares recording duration with typing at 40 WPM and excludes processing and paste time. Word counts use whitespace-separated text and can be less representative for languages that do not use spaces.
 
-History shows the time from stopping the recording until the transcript is ready, including local preparation and any live finalization. The Gemini request time includes preparation, upload, network, response, and retries for batch or recovery, or the text request for live formatting. These timings exclude clipboard, history storage, and paste. Live transcription overlaps recording. Older entries do not have these timings.
+History shows the time from stopping the recording until the transcript is ready, including local preparation and any live finalization. The Gemini request time includes preparation, upload, network, response, and retries for batch or recovery, or the text request for live translation. These timings exclude clipboard, history storage, and paste. Live dictation types finalized segments without a separate formatting request or transcript preview in the HUD. Older entries do not have these timings.
 
-Gemini can make mistakes. Review inserted text, especially numbers and technical terms. Transcripts remain in local history. The app restores the previous text clipboard after paste by default and types instead when the existing clipboard contains richer content. If delivery fails before insertion, the transcript can be copied to the clipboard for manual paste.
+Gemini can make mistakes. Review inserted text, especially numbers and technical terms. Transcripts remain in local history. By default, the transcript stays on the clipboard; turn on **Restore previous clipboard after paste** to preserve the old clipboard when pasting. If an app ignores the paste, try **Type text instead of pasting** under **Troubleshooting** in Setup. If delivery fails before insertion, the transcript can be copied to the clipboard for manual paste.

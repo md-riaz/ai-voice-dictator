@@ -71,9 +71,9 @@ class _SettingsViewState extends State<SettingsView> {
     }
   }
 
-  Future<void> _saveModel({required bool live}) async {
+  Future<void> _saveModel() async {
     try {
-      await controller.saveModel(live: live);
+      await controller.saveModel();
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Gemini model saved.')));
@@ -97,21 +97,17 @@ class _SettingsViewState extends State<SettingsView> {
     }
   }
 
-  Widget _modelPicker({bool live = false}) {
-    final label = live ? 'Live model' : 'Transcription model';
-    final choice = live ? controller.liveModelChoice : controller.modelChoice;
-    final options = {
-      ...(live ? controller.liveModels : controller.batchModels),
-      if (choice != 'custom') choice,
-    };
+  Widget _modelPicker() {
+    final choice = controller.modelChoice;
+    final options = {...controller.batchModels, if (choice != 'custom') choice};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         DropdownButtonFormField<String>(
-          key: ValueKey((live, choice)),
+          key: ValueKey(choice),
           initialValue: choice,
           isExpanded: true,
-          decoration: InputDecoration(labelText: label),
+          decoration: const InputDecoration(labelText: 'Transcription model'),
           items: [
             for (final model in options)
               DropdownMenuItem(value: model, child: Text(model)),
@@ -121,49 +117,29 @@ class _SettingsViewState extends State<SettingsView> {
             ),
           ],
           onChanged: (value) {
-            if (value != null) controller.chooseModel(value, live: live);
+            if (value != null) controller.chooseModel(value);
           },
         ),
         if (choice == 'custom') ...[
           const SizedBox(height: 14),
           TextField(
-            controller: live
-                ? controller.liveModelInput
-                : controller.modelInput,
+            controller: controller.modelInput,
             autocorrect: false,
             enableSuggestions: false,
-            decoration: InputDecoration(
-              labelText: 'Custom ${label.toLowerCase()} ID',
+            decoration: const InputDecoration(
+              labelText: 'Custom transcription model ID',
             ),
-            onSubmitted: (_) => _saveModel(live: live),
+            onSubmitted: (_) => _saveModel(),
           ),
         ],
         const SizedBox(height: 14),
         VeloraButton(
-          label: live ? 'Save live model' : 'Save model',
+          label: 'Save model',
           size: VeloraButtonSize.small,
-          onPressed: () => _saveModel(live: live),
+          onPressed: _saveModel,
         ),
       ],
     );
-  }
-
-  Future<void> _saveLiveVocabulary() async {
-    try {
-      await controller.saveLiveVocabulary();
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              error is FormatException
-                  ? error.message
-                  : 'Could not save live transcription settings.',
-            ),
-          ),
-        );
-      }
-    }
   }
 
   Future<void> _saveTarget(String value) async {

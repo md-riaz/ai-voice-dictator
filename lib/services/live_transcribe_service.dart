@@ -9,16 +9,19 @@ class LiveTranscribeService {
     required this.model,
     this.languageCodes = const [],
     this.customVocabulary = const [],
+    this.manualActivity = false,
+    this.splitOnPauses = false,
     this.onStatus,
     Future<WebSocket> Function()? connect,
     this.connectionTimeout = const Duration(seconds: 5),
     this.drainTimeout = const Duration(seconds: 4),
     this.rotationInterval = const Duration(minutes: 9, seconds: 30),
-  }) : _connect = connect ?? (() => _openSocket(apiKey, connectionTimeout));
+  }) : assert(!splitOnPauses || manualActivity),
+       _connect = connect ?? (() => _openSocket(apiKey, connectionTimeout));
 
   static const connecting = 'Connecting…';
   static const listening = 'Listening';
-  static const unavailable = 'Live unavailable — will transcribe at stop';
+  static const unavailable = 'Live connection lost';
   static const _frameBytes = 3200;
   static const _maxBufferedBytes = _frameBytes * 150;
   static const _path =
@@ -27,6 +30,8 @@ class LiveTranscribeService {
   final String model;
   final List<String> languageCodes;
   final List<String> customVocabulary;
+  final bool manualActivity;
+  final bool splitOnPauses;
   final void Function(String)? onStatus;
   final Future<WebSocket> Function() _connect;
   final Duration connectionTimeout;
@@ -40,6 +45,7 @@ class LiveTranscribeService {
   Future<void>? _transition;
   Future<void>? _finishOperation;
   Timer? _rotateTimer;
+  Future<void>? _pause;
   bool _started = false;
   bool _acceptAudio = false;
   bool _ending = false;
@@ -75,6 +81,7 @@ class LiveTranscribeService {
     _ending = true;
     _rotateTimer?.cancel();
     await _transition;
+    if (_pause case final pause?) await pause;
     final connection = _connection;
     if (connection != null && !await _drain(connection)) _unavailable();
     stop();
@@ -153,6 +160,10 @@ class LiveTranscribeService {
         'generationConfig': {
           'responseModalities': ['TEXT'],
         },
+        if (manualActivity)
+          'realtimeInputConfig': {
+            'automaticActivityDetection': {'disabled': true},
+          },
         'inputAudioTranscription': {
           'languageCodes': languageCodes,
           if (customVocabulary.isNotEmpty) 'customVocabulary': customVocabulary,
@@ -192,6 +203,9 @@ class LiveTranscribeService {
   }
 
   Future<void> _rotate(_Connection connection) async {
+    connection.rotating = true;
+    if (_pause case final pause?) await pause;
+    if (_closed || _connection != connection) return;
     final drained = await _drain(connection);
     if (_closed) return;
     _detach();
@@ -207,12 +221,35 @@ class LiveTranscribeService {
     _flush(connection, partial: true);
     if (_connection != connection) return false;
     if (!connection.sentAudio) return true;
+    return _endActivity(connection);
+  }
+
+  Future<bool> _endActivity(_Connection connection) async {
     final drained = connection.drained = Completer<bool>();
     _send(connection, {
-      'realtimeInput': {'audioStreamEnd': true},
+      'realtimeInput': manualActivity
+          ? {'activityEnd': <String, Object>{}}
+          : {'audioStreamEnd': true},
     });
     _checkDrain(connection);
     return drained.future.timeout(drainTimeout, onTimeout: () => false);
+  }
+
+  Future<void> _finishPause(_Connection connection) async {
+    if (!await _endActivity(connection)) {
+      if (!_closed) _unavailable();
+      return;
+    }
+    connection.drained = null;
+    connection.sentBytes = 0;
+    connection.quietBytes = 0;
+    connection.hasDrainTranscript = false;
+    connection.activityFinalized = false;
+    _pause = null;
+    if (!_ending && !connection.rotating && _connection == connection) {
+      _acceptAudio = true;
+      _flush(connection);
+    }
   }
 
   void _checkDrain(_Connection connection) {
@@ -222,7 +259,9 @@ class LiveTranscribeService {
     }
     // At 16 kHz PCM16, 32 bytes are one millisecond. Turn boundaries can
     // precede final input transcripts, so require coverage of the sent audio.
-    if ((connection.finalEndSeconds ?? 0) * 32000 >= connection.sentBytes) {
+    if (manualActivity
+        ? connection.activityFinalized
+        : (connection.finalEndSeconds ?? 0) * 32000 >= connection.sentBytes) {
       drained.complete(true);
     }
   }
@@ -230,11 +269,34 @@ class LiveTranscribeService {
   void _flush(_Connection connection, {bool partial = false}) {
     final bytes = _pending.takeBytes();
     var offset = 0;
+    var pause = false;
     while (_connection == connection && bytes.length - offset >= 2) {
       final remaining = bytes.length - offset;
       if (!partial && remaining < _frameBytes) break;
       final length = remaining >= _frameBytes ? _frameBytes : remaining & ~1;
       final end = offset + length;
+      if (splitOnPauses) {
+        // shortcut: split on low PCM peaks; use a calibrated VAD for noisy rooms.
+        final samples = ByteData.sublistView(bytes, offset, end);
+        var quiet = true;
+        for (var index = 0; index < length; index += 2) {
+          if (samples.getInt16(index, Endian.little).abs() > 64) {
+            quiet = false;
+            break;
+          }
+        }
+        if (quiet && !connection.sentAudio) {
+          offset = end;
+          continue;
+        }
+        connection.quietBytes = quiet ? connection.quietBytes + length : 0;
+      }
+      if (manualActivity && !connection.sentAudio) {
+        _send(connection, {
+          'realtimeInput': {'activityStart': <String, Object>{}},
+        });
+        if (_connection != connection) break;
+      }
       connection.sentBytes += length;
       _send(connection, {
         'realtimeInput': {
@@ -245,9 +307,19 @@ class LiveTranscribeService {
         },
       });
       offset = end;
+      if (!partial &&
+          splitOnPauses &&
+          connection.quietBytes >= _frameBytes * 6) {
+        pause = true;
+        break;
+      }
     }
     if (!_closed && offset < bytes.length) {
       _pending.add(Uint8List.sublistView(bytes, offset));
+    }
+    if (pause && _connection == connection) {
+      _acceptAudio = false;
+      _pause = _finishPause(connection);
     }
   }
 
@@ -298,6 +370,11 @@ class LiveTranscribeService {
           when _connection == connection && finalText['text'] is String) {
         connection.interimPending = false;
         final text = finalText['text'] as String;
+        if (manualActivity &&
+            connection.drained != null &&
+            text.trim().isNotEmpty) {
+          connection.hasDrainTranscript = true;
+        }
         final offset = finalText['endOffset'];
         if (offset is String && offset.endsWith('s')) {
           final seconds = double.tryParse(
@@ -310,6 +387,10 @@ class LiveTranscribeService {
           }
         }
         if (!failed && text.trim().isNotEmpty) _final.add(text);
+      }
+      if (content['generationComplete'] == true &&
+          connection.hasDrainTranscript) {
+        connection.activityFinalized = true;
       }
       _checkDrain(connection);
     }
@@ -421,8 +502,12 @@ class _Connection {
   Completer<bool>? drained;
   StreamSubscription<dynamic>? subscription;
   int sentBytes = 0;
+  int quietBytes = 0;
   double? finalEndSeconds;
   bool get sentAudio => sentBytes != 0;
   bool mayRetry = true;
+  bool rotating = false;
   bool interimPending = false;
+  bool hasDrainTranscript = false;
+  bool activityFinalized = false;
 }

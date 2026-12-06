@@ -37,12 +37,8 @@ class SettingsController extends VeloraController {
   final key = TextEditingController();
   final target = TextEditingController();
   final modelInput = TextEditingController();
-  final liveModelInput = TextEditingController();
-  final liveLanguagesInput = TextEditingController();
-  final vocabularyInput = TextEditingController();
   final systemPrompt = TextEditingController();
   String modelChoice = SettingsStore.defaultModel;
-  String liveModelChoice = SettingsStore.defaultLiveModel;
   static const knownModels = SettingsStore.knownBatchModels;
   List<String> batchModels = knownModels;
   List<String> liveModels = const [SettingsStore.defaultLiveModel];
@@ -59,10 +55,8 @@ class SettingsController extends VeloraController {
   int _historyVersion = 0;
   String? device;
   bool typeText = false;
-  bool restoreClipboard = true;
-  bool streamPreview = false;
-  bool liveTyping = false;
-  bool formatLive = true;
+  bool restoreClipboard = false;
+  bool streamPreview = true;
   String shortcut = 'Ctrl+Win';
   String translationShortcut = 'Ctrl+Win+Alt';
   String handsFreeKey = 'Space';
@@ -125,21 +119,11 @@ class SettingsController extends VeloraController {
         final savedModel = store.model();
         modelChoice = knownModels.contains(savedModel) ? savedModel : 'custom';
         modelInput.text = savedModel;
-        final savedLiveModel = store.liveModel();
-        liveModelChoice = liveModels.contains(savedLiveModel)
-            ? savedLiveModel
-            : 'custom';
-        liveModelInput.text = savedLiveModel;
         systemPrompt.text =
             store.systemPrompt() ?? kDictationSystemInstruction.trim();
-        final language = store.language();
-        liveLanguagesInput.text = language == 'auto' ? '' : language;
         typeText = store.typeText();
         restoreClipboard = store.restoreClipboard();
         streamPreview = store.streamPreview();
-        liveTyping = store.liveTyping();
-        formatLive = store.formatLive();
-        vocabularyInput.text = store.liveVocabulary().join('\n');
         shortcut = store.shortcut();
         translationShortcut = store.translationShortcut();
         handsFreeKey = store.handsFreeKey();
@@ -460,29 +444,19 @@ class SettingsController extends VeloraController {
     }
   }
 
-  void chooseModel(String value, {bool live = false}) {
-    _updateState(() {
-      if (live) {
-        liveModelChoice = value;
-      } else {
-        modelChoice = value;
-      }
-    });
+  void chooseModel(String value) {
+    _updateState(() => modelChoice = value);
   }
 
-  Future<void> saveModel({bool live = false}) async {
-    final choice = live ? liveModelChoice : modelChoice;
-    final input = live ? liveModelInput : modelInput;
-    final model = choice == 'custom' ? input.text.trim() : choice;
+  Future<void> saveModel() async {
+    final model = modelChoice == 'custom'
+        ? modelInput.text.trim()
+        : modelChoice;
     if (!SettingsStore.validModel(model) || model == 'custom') {
       throw const FormatException('Use a Gemini model ID, not a URL or path.');
     }
-    if (live) {
-      await store.setLiveModel(model);
-    } else {
-      await store.setModel(model);
-    }
-    _updateState(() => input.text = model);
+    await store.setModel(model);
+    _updateState(() => modelInput.text = model);
   }
 
   Future<void> saveSystemPrompt() async {
@@ -504,22 +478,6 @@ class SettingsController extends VeloraController {
   Future<void> setRestoreClipboard(bool value) async {
     await store.setRestoreClipboard(value);
     _updateState(() => restoreClipboard = value);
-  }
-
-  Future<void> setLiveTyping(bool value) async {
-    await store.setLiveTyping(value);
-    _updateState(() => liveTyping = value);
-  }
-
-  Future<void> setFormatLive(bool value) async {
-    await store.setFormatLive(value);
-    _updateState(() => formatLive = value);
-  }
-
-  Future<void> saveLiveVocabulary() async {
-    SettingsStore.parseLanguageCodes(liveLanguagesInput.text);
-    await store.setLiveVocabulary(vocabularyInput.text.split('\n'));
-    await store.setLanguage(liveLanguagesInput.text);
   }
 
   Future<void> resetSystemPrompt() async {
@@ -569,9 +527,6 @@ class SettingsController extends VeloraController {
     key.dispose();
     target.dispose();
     modelInput.dispose();
-    liveModelInput.dispose();
-    liveLanguagesInput.dispose();
-    vocabularyInput.dispose();
     systemPrompt.dispose();
     super.onClose();
   }
