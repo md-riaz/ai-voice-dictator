@@ -181,7 +181,42 @@ extension _SetupPage on _SettingsViewState {
               context,
               Icons.translate_rounded,
               'Language',
-              'Choose the target for the translation shortcut.',
+              'Choose how dictation recognizes speech and where translation goes.',
+            ),
+            const SizedBox(height: 20),
+            DropdownButtonFormField<String>(
+              key: ValueKey(controller.transcriptionLanguage),
+              initialValue: controller.transcriptionLanguage,
+              isExpanded: true,
+              menuMaxHeight: 320,
+              decoration: const InputDecoration(
+                labelText: 'Transcription language',
+                helperText: 'Auto preserves mixed-language speech.',
+              ),
+              items: [
+                for (final language
+                    in SettingsStore.transcriptionLanguages.entries)
+                  DropdownMenuItem(
+                    value: language.key,
+                    child: Text(
+                      language.value,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (value) async {
+                if (value == null) return;
+                try {
+                  await controller.setTranscriptionLanguage(value);
+                } catch (_) {
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Could not save transcription language.'),
+                    ),
+                  );
+                }
+              },
             ),
             const SizedBox(height: 20),
             Text(

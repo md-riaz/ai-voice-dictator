@@ -14,12 +14,13 @@ import 'package:flutter_test/flutter_test.dart';
 
 class FakeSettings implements SettingsStore {
   final events = <String>[];
+  String transcriptionLanguage = 'auto';
   @override
   Future<String> apiKey() async => 'test';
   @override
   String? deviceId() => null;
   @override
-  String language() => 'auto';
+  String language() => transcriptionLanguage;
   @override
   String targetLanguage() => 'English';
   @override
@@ -170,7 +171,7 @@ void main() {
       settings,
       FakeAudio(file),
       FakeDesktop(settings.events),
-      transcribe: (_, _, _, _, _, _) {
+      transcribe: (_, _, _, _, _, _, _) {
         started.complete();
         return response.future;
       },
@@ -218,7 +219,7 @@ void main() {
         passwordCheck: () async => ++checks == 1
             ? PasswordFieldStatus.other
             : PasswordFieldStatus.password,
-        transcribe: (file, seconds, key, mode, target, model) async {
+        transcribe: (file, seconds, key, mode, target, model, language) async {
           sent = true;
           return 'Hello';
         },
@@ -244,7 +245,7 @@ void main() {
       passwordCheck: () async => ++checks < 3
           ? PasswordFieldStatus.other
           : PasswordFieldStatus.password,
-      transcribe: (file, seconds, key, mode, target, model) async => 'Hello',
+      transcribe: (_, _, _, _, _, _, _) async => 'Hello',
     );
     await service.start();
     await expectLater(service.finish(), throwsA(isA<DictationException>()));
@@ -261,7 +262,7 @@ void main() {
       settings,
       FakeAudio(file),
       FakeDesktop(settings.events),
-      transcribe: (file, seconds, key, mode, target, model) async => 'Hello',
+      transcribe: (_, _, _, _, _, _, _) async => 'Hello',
     );
     await service.start();
     await service.finish();
@@ -297,7 +298,7 @@ void main() {
       FakeAudio(file),
       FakeDesktop(settings.events),
       canPaste: () => false,
-      transcribe: (file, seconds, key, mode, target, model) async => 'Hello',
+      transcribe: (_, _, _, _, _, _, _) async => 'Hello',
     );
     await service.start();
     await expectLater(
@@ -327,7 +328,7 @@ void main() {
       settings,
       FakeAudio(file),
       FakeDesktop(settings.events),
-      transcribe: (file, seconds, key, mode, target, model) async {
+      transcribe: (file, seconds, key, mode, target, model, language) async {
         expect(mode, DictationLanguageMode.translate);
         return 'Hello';
       },
@@ -347,8 +348,7 @@ void main() {
       settings,
       FakeAudio(file),
       FakeDesktop(settings.events),
-      transcribe: (file, seconds, key, mode, target, model) async =>
-          throw StateError('failed'),
+      transcribe: (_, _, _, _, _, _, _) async => throw StateError('failed'),
     );
     await service.start();
     await expectLater(service.finish(), throwsStateError);
@@ -368,7 +368,7 @@ void main() {
       FakeAudio(file),
       FakeDesktop(settings.events),
       createLiveTransport: (_) => FakeLiveTransport([]),
-      transcribe: (file, seconds, key, mode, target, model) async {
+      transcribe: (file, seconds, key, mode, target, model, language) async {
         fullTranscribeCalled = true;
         return 'Hello';
       },
@@ -403,7 +403,7 @@ void main() {
         formatTranscript: (text, {targetLanguage}) async {
           fail('Live dictation must not send a text request.');
         },
-        transcribe: (_, _, _, _, _, _) async {
+        transcribe: (_, _, _, _, _, _, _) async {
           fail('Successful live dictation must not send batch audio.');
         },
       )..onLivePreview = preview.add;
@@ -427,7 +427,7 @@ void main() {
         addTearDown(() => dir.delete(recursive: true));
         final file = File('${dir.path}/audio.wav');
         await file.writeAsBytes(List.filled(9000, 1));
-        final settings = FakeSettings();
+        final settings = FakeSettings()..transcriptionLanguage = 'bn-BD';
         final preview = <String>[];
         var audioRequests = 0;
         final service = DictationService(
@@ -441,10 +441,11 @@ void main() {
             if (translationFails) throw TimeoutException('late');
             return 'Hello.';
           },
-          transcribe: (_, _, _, mode, target, _) async {
+          transcribe: (_, _, _, mode, target, _, language) async {
             audioRequests++;
             expect(mode, DictationLanguageMode.translate);
             expect(target, 'English');
+            expect(language, 'auto');
             return 'Hello from audio.';
           },
         )..onLivePreview = preview.add;
@@ -501,7 +502,7 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
       final file = File('${dir.path}/audio.wav');
       await file.writeAsBytes(List.filled(9000, 1));
-      final settings = FakeSettings();
+      final settings = FakeSettings()..transcriptionLanguage = 'en-US';
       final desktop = FakeDesktop(settings.events)
         ..copyFails = true
         ..typingFails = true;
@@ -510,9 +511,13 @@ void main() {
         FakeAudio(file),
         desktop,
         createLiveTransport: (_) => FakeLiveTransport(['Hello'], failed: true),
-        transcribe: (_, _, _, _, _, _) async => 'Hello world.',
+        transcribe: (_, _, _, _, _, _, language) async {
+          expect(language, 'en-US');
+          return 'Hello world.';
+        },
       )..onLivePreview = (_) {};
       await service.start();
+      settings.transcriptionLanguage = 'auto';
       await expectLater(
         service.finish(),
         throwsA(

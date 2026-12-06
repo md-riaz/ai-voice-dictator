@@ -19,6 +19,7 @@ typedef Transcribe = Future<String> Function(
   DictationLanguageMode mode,
   String targetLanguage,
   String model,
+  String transcriptionLanguage,
 );
 
 typedef FormatTranscript = Future<String> Function(
@@ -62,6 +63,7 @@ class DictationService {
   final bool Function(String)? insertPlayground;
   final Future<PasswordFieldStatus> Function()? passwordCheck;
   bool _translate = false;
+  String _transcriptionLanguage = 'auto';
   bool historySaveFailed = false;
   void Function(String)? onLivePreview;
   _LiveDictation? _livePreview;
@@ -110,6 +112,7 @@ class DictationService {
       'Recording: setup checks complete ${startupClock.elapsedMilliseconds}ms',
     );
     _translate = translate;
+    _transcriptionLanguage = translate ? 'auto' : settings.language();
     final preview = onLivePreview;
     if (preview == null) {
       await audio.start(deviceId: settings.deviceId());
@@ -124,19 +127,15 @@ class DictationService {
         if (generation == _generation) preview(message);
       }
 
-      List<String> languageCodes;
-      try {
-        languageCodes = SettingsStore.parseLanguageCodes(settings.language());
-      } on FormatException {
-        languageCodes = const [];
-      }
       final typing = !translate;
       final transport =
           createLiveTransport?.call(update) ??
           LiveTranscribeService(
             apiKey: key,
             model: SettingsStore.defaultLiveModel,
-            languageCodes: languageCodes,
+            languageCodes: [
+              if (_transcriptionLanguage != 'auto') _transcriptionLanguage,
+            ],
             customVocabulary: settings.liveVocabulary(),
             manualActivity: true,
             splitOnPauses: typing,
@@ -340,12 +339,14 @@ class DictationService {
                 mode,
                 target,
                 model,
+                _transcriptionLanguage,
               )
             : await service.transcribe(
                 recording.file,
                 recording.durationSec,
                 mode: mode,
                 targetLanguage: target,
+                transcriptionLanguage: _transcriptionLanguage,
                 onChunk: onChunk,
                 requestLimit: requestLimit,
                 allowFileUpload: live != null,

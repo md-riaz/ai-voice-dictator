@@ -85,6 +85,10 @@ void main() {
     service.finalSegment.listen(segments.add);
     service.start();
     await tester.pump();
+    expect(
+      first.sent.single['setup']['inputAudioTranscription']['languageCodes'],
+      isEmpty,
+    );
     first.receive({'setupComplete': {}});
     await tester.pump();
     service.add(_pcm(3200, 1));

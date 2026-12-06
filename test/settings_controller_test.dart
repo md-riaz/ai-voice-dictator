@@ -72,7 +72,10 @@ class FakeSettings implements SettingsStore {
   @override
   Future<void> setTargetLanguage(String value) async => savedTarget = value;
   @override
-  String language() => 'auto';
+  String language() => savedLanguage;
+  String savedLanguage = 'auto';
+  @override
+  Future<void> setLanguage(String value) async => savedLanguage = value;
   @override
   String shortcut() => savedShortcut;
   @override
@@ -283,38 +286,60 @@ void main() {
       controller.onClose();
     },
   );
-  testWidgets('saving the target language confirms the change', (tester) async {
-    final store = FakeSettings();
-    final controller = SettingsController(
-      store: store,
-      service: FakeSettingsService(),
-      onShortcutChanged: (_, _, _) async {},
-    );
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: _testTheme(),
-        home: SettingsView(controller: controller),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Language mode'), findsNothing);
-    await tester.tap(find.text('Setup'));
-    await tester.pumpAndSettle();
-    expect(find.text('Language mode'), findsNothing);
-    controller.target.text = 'French';
-    final button = find.text('Save target language');
-    await tester.scrollUntilVisible(
-      button,
-      250,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.ensureVisible(button);
-    await tester.pumpAndSettle();
-    await tester.tap(button);
-    await tester.pump();
-    expect(store.savedTarget, 'French');
-    expect(find.text('Target language saved.'), findsOneWidget);
-  });
+  testWidgets(
+    'Setup saves transcription and translation languages separately',
+    (tester) async {
+      final store = FakeSettings();
+      final controller = SettingsController(
+        store: store,
+        service: FakeSettingsService(),
+        onShortcutChanged: (_, _, _) async {},
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: _testTheme(),
+          home: SettingsView(controller: controller),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Language mode'), findsNothing);
+      await tester.tap(find.text('Setup'));
+      await tester.pumpAndSettle();
+      expect(find.text('Language mode'), findsNothing);
+      final language = find.text('Transcription language');
+      await tester.scrollUntilVisible(
+        language,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Auto'), findsOneWidget);
+      await tester.ensureVisible(find.text('Auto'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Auto'));
+      await tester.pumpAndSettle();
+      final menu = find.byType(Scrollable).last;
+      final bengali = find.text('Bengali (Bangladesh)').hitTestable();
+      await tester.scrollUntilVisible(bengali, 150, scrollable: menu);
+      await tester.tap(bengali);
+      await tester.pumpAndSettle();
+      expect(store.savedLanguage, 'bn-BD');
+      expect(controller.target.text, 'English');
+      controller.target.text = 'French';
+      final button = find.text('Save target language');
+      await tester.scrollUntilVisible(
+        button,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pump();
+      expect(store.savedTarget, 'French');
+      expect(store.savedLanguage, 'bn-BD');
+      expect(find.text('Target language saved.'), findsOneWidget);
+    },
+  );
   testWidgets('first launch requires a validated saved key before home', (
     tester,
   ) async {

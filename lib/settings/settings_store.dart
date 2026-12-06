@@ -251,17 +251,96 @@ class SettingsStore {
     await _prefs.setBool('auto_start_initialized', true);
   }
 
-  String language() => _prefs.getString('language') ?? 'auto';
-  static List<String> parseLanguageCodes(String value) {
-    if (value.trim() == 'auto' || value.trim().isEmpty) return [];
-    final codes = value.split(',').map((code) => code.trim()).toSet();
-    final validCode = RegExp(r'^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$');
-    if (codes.length > 10 || codes.any((code) => !validCode.hasMatch(code))) {
-      throw const FormatException(
-        'Enter up to 10 language codes separated by commas.',
-      );
-    }
-    return codes.toList();
+  static const transcriptionLanguages = {
+    'auto': 'Auto',
+    'af-ZA': 'Afrikaans',
+    'am-ET': 'Amharic',
+    'ar-EG': 'Arabic (Egypt)',
+    'hy-AM': 'Armenian',
+    'as-IN': 'Assamese',
+    'az-AZ': 'Azerbaijani',
+    'be-BY': 'Belarusian',
+    'bn-BD': 'Bengali (Bangladesh)',
+    'bn-IN': 'Bengali (India)',
+    'bs-BA': 'Bosnian',
+    'rup-BG': 'Bulgarian (Aromanian)',
+    'bg-BG': 'Bulgarian',
+    'my-MM': 'Burmese',
+    'yue-Hant-HK': 'Cantonese (Traditional)',
+    'ca-ES': 'Catalan',
+    'ceb': 'Cebuano',
+    'km-KH': 'Central Khmer',
+    'hr-HR': 'Croatian',
+    'cs-CZ': 'Czech',
+    'da-DK': 'Danish',
+    'nl-NL': 'Dutch',
+    'en-GB': 'English (Great Britain)',
+    'en-IN': 'English (India)',
+    'en-US': 'English (United States)',
+    'et-EE': 'Estonian',
+    'fa-IR': 'Farsi',
+    'fil-PH': 'Filipino',
+    'fi-FI': 'Finnish',
+    'fr-FR': 'French',
+    'gl-ES': 'Galician',
+    'ka-GE': 'Georgian',
+    'de-DE': 'German',
+    'el-GR': 'Greek',
+    'gu-IN': 'Gujarati',
+    'ha-NG': 'Hausa',
+    'he-IL': 'Hebrew',
+    'hi-IN': 'Hindi',
+    'hu-HU': 'Hungarian',
+    'is-IS': 'Icelandic',
+    'id-ID': 'Indonesian',
+    'it-IT': 'Italian',
+    'ja-JP': 'Japanese',
+    'jv-ID': 'Javanese',
+    'kea-CV': 'Kabuverdianu',
+    'kn-IN': 'Kannada',
+    'kk-KZ': 'Kazakh',
+    'ko-KR': 'Korean',
+    'ky-KG': 'Kyrgyz',
+    'lv-LV': 'Latvian',
+    'ln-CD': 'Lingala',
+    'lt-LT': 'Lithuanian',
+    'mk-MK': 'Macedonian',
+    'ms-MY': 'Malay',
+    'ml-IN': 'Malayalam',
+    'mt-MT': 'Maltese',
+    'cmn-Hans-CN': 'Mandarin Chinese (Simplified)',
+    'mr-IN': 'Marathi',
+    'mn-MN': 'Mongolian',
+    'ne-NP': 'Nepali',
+    'nb-NO': 'Norwegian',
+    'or-IN': 'Oriya',
+    'pl-PL': 'Polish',
+    'pt-BR': 'Portuguese (Brazil)',
+    'pt-PT': 'Portuguese (Portugal)',
+    'pa-Guru-IN': 'Punjabi (Gurmukhi script)',
+    'pa-IN': 'Punjabi',
+    'ro-RO': 'Romanian',
+    'ru-RU': 'Russian',
+    'sr-RS': 'Serbian',
+    'sd-Arab-IN': 'Sindhi (Arabic script)',
+    'sk-SK': 'Slovak',
+    'sl-SI': 'Slovenian',
+    'es-419': 'Spanish (Latin America)',
+    'es-US': 'Spanish (United States)',
+    'sw-KE': 'Swahili (Kenya)',
+    'sv-SE': 'Swedish',
+    'tg-TJ': 'Tajik',
+    'te-IN': 'Telugu',
+    'th-TH': 'Thai',
+    'tr-TR': 'Turkish',
+    'uk-UA': 'Ukrainian',
+    'uz-UZ': 'Uzbek',
+    'vi-VN': 'Vietnamese',
+  };
+
+  String language() {
+    final code = _prefs.getString('language')?.trim() ?? 'auto';
+    return transcriptionLanguages.containsKey(code) ? code : 'auto';
   }
 
   bool typeText() => _prefs.getBool('type_text') ?? false;
@@ -339,11 +418,10 @@ class SettingsStore {
   }
 
   Future<void> setLanguage(String value) async {
-    final codes = parseLanguageCodes(value);
-    await _prefs.setString(
-      'language',
-      codes.isEmpty ? 'auto' : codes.join(', '),
-    );
+    if (!transcriptionLanguages.containsKey(value)) {
+      throw const FormatException('Choose a supported transcription language.');
+    }
+    await _prefs.setString('language', value);
   }
 
   static String validateTargetLanguage(String value) {

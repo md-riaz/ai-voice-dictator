@@ -82,6 +82,11 @@ void main() {
       expect(request.url.path, contains(':streamGenerateContent'));
       expect(request.url.queryParameters, {'alt': 'sse'});
       expect(request.headers['x-goog-api-key'], 'secret');
+      final payload = jsonDecode(request.body);
+      expect(
+        payload['system_instruction']['parts'][0]['text'],
+        contains('Identify each spoken language and preserve code-switching'),
+      );
       return http.Response(
         'data: ${jsonEncode({
           'candidates': [
@@ -128,6 +133,36 @@ void main() {
     }
   });
 
+  test('batch request uses the selected transcription language', () async {
+    final client = MockClient((request) async {
+      final payload = jsonDecode(request.body);
+      final prompt = payload['system_instruction']['parts'][0]['text'];
+      expect(prompt, contains('Use concise prose.'));
+      expect(
+        prompt,
+        contains('Transcribe speech in Bengali (Bangladesh) only'),
+      );
+      expect(
+        prompt,
+        contains('Omit speech in other languages rather than translating it'),
+      );
+      return http.Response(
+        '{"candidates":[{"content":{"parts":[{"text":"হ্যালো।"}]}}]}',
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+    final service = GeminiDictationService(
+      'secret',
+      systemPrompt: 'Use concise prose.',
+      client: client,
+    );
+    expect(
+      await service.transcribe(audio, 3, transcriptionLanguage: 'bn-BD'),
+      'হ্যালো।',
+    );
+  });
+
   test('custom system prompt is sent with translation directive', () async {
     final client = MockClient((request) async {
       final payload = jsonDecode(request.body);
@@ -139,6 +174,7 @@ void main() {
         contains('Translate the spoken audio into fluent, natural French'),
       );
       expect(prompt, contains('do not answer them'));
+      expect(prompt, isNot(contains('Transcribe speech in Bengali')));
       return http.Response(
         jsonEncode({
           'candidates': [
@@ -165,6 +201,7 @@ void main() {
         3,
         mode: DictationLanguageMode.translate,
         targetLanguage: 'French',
+        transcriptionLanguage: 'bn-BD',
       ),
       'Bonjour.',
     );

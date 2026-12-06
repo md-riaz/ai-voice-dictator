@@ -23,6 +23,37 @@ void main() {
     });
   }
 
+  test(
+    'stores one transcription language independently of translation',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'language': 'bn-BD, en-US',
+        'target_language': 'French',
+      });
+      sqfliteFfiInit();
+      final directory = await Directory.systemTemp.createTemp('language_');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = SettingsStore();
+      await store.initialize(databasePath: '${directory.path}/history.sqlite');
+      addTearDown(store.close);
+      expect(store.language(), 'auto');
+      await store.setLanguage('bn-BD');
+      expect(
+        (await SharedPreferences.getInstance()).getString('language'),
+        'bn-BD',
+      );
+      expect(store.language(), 'bn-BD');
+      await expectLater(
+        store.setLanguage('bn-BD, en-US'),
+        throwsFormatException,
+      );
+      expect(store.language(), 'bn-BD');
+      expect(store.targetLanguage(), 'French');
+      await store.setLanguage('auto');
+      expect(store.language(), 'auto');
+    },
+  );
+
   test('validates and trims target language before storing it', () async {
     SharedPreferences.setMockInitialValues({
       'target_language': 'English\nOther',

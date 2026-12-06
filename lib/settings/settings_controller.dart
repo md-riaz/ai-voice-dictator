@@ -36,6 +36,7 @@ class SettingsController extends VeloraController {
 
   final key = TextEditingController();
   final target = TextEditingController();
+  String transcriptionLanguage = 'auto';
   final modelInput = TextEditingController();
   final systemPrompt = TextEditingController();
   String modelChoice = SettingsStore.defaultModel;
@@ -115,6 +116,7 @@ class SettingsController extends VeloraController {
       if (_closed) return;
       _updateState(() {
         this.key.text = key;
+        transcriptionLanguage = store.language();
         target.text = store.targetLanguage();
         final savedModel = store.model();
         modelChoice = knownModels.contains(savedModel) ? savedModel : 'custom';
@@ -483,6 +485,11 @@ class SettingsController extends VeloraController {
   Future<void> resetSystemPrompt() async {
     await store.setSystemPrompt(null);
     _updateState(() => systemPrompt.text = kDictationSystemInstruction.trim());
+  }
+
+  Future<void> setTranscriptionLanguage(String value) async {
+    await store.setLanguage(value);
+    _updateState(() => transcriptionLanguage = value);
   }
 
   Future<void> setTarget(String value) async {

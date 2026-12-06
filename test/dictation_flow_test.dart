@@ -115,7 +115,7 @@ void main() {
       settings,
       FlowAudio(file),
       FlowDesktop(),
-      transcribe: (_, _, _, _, _, _) async {
+      transcribe: (_, _, _, _, _, _, _) async {
         await Future<void>.delayed(const Duration(milliseconds: 50));
         return 'Hello';
       },
@@ -172,12 +172,14 @@ void main() {
       canPaste: canPaste,
       playgroundActive: playgroundActive,
       insertPlayground: insertPlayground,
-      transcribe: (file, duration, key, mode, target, model) =>
-          GeminiDictationService(
-            key,
-            model: model,
-            client: client,
-          ).transcribe(file, duration, mode: mode, targetLanguage: target),
+      transcribe: (file, duration, key, mode, target, model, language) =>
+          GeminiDictationService(key, model: model, client: client).transcribe(
+            file,
+            duration,
+            mode: mode,
+            targetLanguage: target,
+            transcriptionLanguage: language,
+          ),
     );
     await service.start();
     expect(audio.started, true);

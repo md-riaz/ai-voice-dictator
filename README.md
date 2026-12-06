@@ -14,7 +14,7 @@ The statistics screen shows dictation activity and audio duration coverage.
 
 ![Dictation statistics with activity and productivity insights.](docs/images/stats.png)
 
-Setup manages the Gemini connection, model, and microphone.
+Setup manages the Gemini connection, model, and microphone. Under **Language**, leave **Transcription language** on **Auto** to preserve mixed-language dictation in both Batch and Live, or choose a preferred language. Batch instructs Gemini to transcribe only that language; Live uses it as a recognition hint, not a hard filter. The translation shortcut uses its own target language.
 
 ![Setup screen showing the Gemini connection and model settings.](docs/images/setup.png)
 
