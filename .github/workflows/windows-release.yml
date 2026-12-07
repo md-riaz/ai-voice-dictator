@@ -3,10 +3,11 @@ name: Windows release
 on:
   workflow_dispatch:
     inputs:
-      replace_existing:
-        description: 'Replace the existing release for this version'
+      smoke_test_passed:
+        description: 'Packaged Windows smoke checklist in README passed for this revision'
         type: boolean
         default: false
+        required: true
 
 permissions:
   contents: write
@@ -15,7 +16,12 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Require Windows smoke test
+        if: ${{ !inputs.smoke_test_passed }}
+        shell: pwsh
+        run: throw 'Complete the packaged Windows smoke checklist before publishing.'
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -29,12 +35,12 @@ jobs:
           }
           $version = $Matches[1]
           if (git ls-remote --exit-code --tags origin "refs/tags/v$version") {
-            if ('${{ inputs.replace_existing }}' -ne 'true') { throw "Tag v$version already exists. Update pubspec.yaml before releasing." }
+            throw "Tag v$version already exists. Update pubspec.yaml before releasing."
           } elseif ($LASTEXITCODE -ne 2) { throw 'Could not check remote tags.' }
           $global:LASTEXITCODE = 0
           "value=$version" >> $env:GITHUB_OUTPUT
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: '3.47.9'
           channel: stable
@@ -79,7 +85,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Microsoft Store MSIX artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: microsoft-store-msix
           path: dist-store/*.msix
@@ -96,14 +102,5 @@ jobs:
           if ($setupAssets.Count -ne 1) { throw 'Expected the Windows setup executable.' }
           if ($msixAssets.Count -ne 1) { throw 'Expected the Microsoft Store MSIX package.' }
           $assets = @($setupAssets + $msixAssets)
-          if ('${{ inputs.replace_existing }}' -eq 'true') {
-            gh release view "v$env:APP_VERSION" | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Existing release not found.' }
-            gh release upload "v$env:APP_VERSION" @assets --clobber
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            git tag -f "v$env:APP_VERSION" $env:GITHUB_SHA
-            git push origin "refs/tags/v$env:APP_VERSION" --force
-          } else {
-            gh release create "v$env:APP_VERSION" @assets --target $env:GITHUB_SHA --title "AI Voice Dictator v$env:APP_VERSION" --notes 'Download and run the Windows x64 Setup.exe installer. The Store .msix package is for Microsoft Store submission.'
-          }
+          gh release create "v$env:APP_VERSION" @assets --target $env:GITHUB_SHA --title "AI Voice Dictator v$env:APP_VERSION" --notes 'Download and run the Windows x64 Setup.exe installer. The Store .msix package is for Microsoft Store submission.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

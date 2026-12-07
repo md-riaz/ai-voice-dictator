@@ -38,6 +38,7 @@ class SettingsController extends VeloraController {
   final target = TextEditingController();
   String transcriptionLanguage = 'auto';
   final modelInput = TextEditingController();
+  final liveModelInput = TextEditingController();
   final systemPrompt = TextEditingController();
   String modelChoice = SettingsStore.defaultModel;
   static const knownModels = SettingsStore.knownBatchModels;
@@ -121,6 +122,7 @@ class SettingsController extends VeloraController {
         final savedModel = store.model();
         modelChoice = knownModels.contains(savedModel) ? savedModel : 'custom';
         modelInput.text = savedModel;
+        liveModelInput.text = store.liveModel();
         systemPrompt.text =
             store.systemPrompt() ?? kDictationSystemInstruction.trim();
         typeText = store.typeText();
@@ -461,6 +463,17 @@ class SettingsController extends VeloraController {
     _updateState(() => modelInput.text = model);
   }
 
+  Future<void> saveLiveModel({required bool reset}) async {
+    final model = reset
+        ? SettingsStore.defaultLiveModel
+        : liveModelInput.text.trim();
+    if (!SettingsStore.validModel(model)) {
+      throw const FormatException('Invalid Gemini live model ID.');
+    }
+    await store.setLiveModel(model);
+    _updateState(() => liveModelInput.text = store.liveModel());
+  }
+
   Future<void> saveSystemPrompt() async {
     final value = systemPrompt.text.trim();
     await store.setSystemPrompt(
@@ -534,6 +547,7 @@ class SettingsController extends VeloraController {
     key.dispose();
     target.dispose();
     modelInput.dispose();
+    liveModelInput.dispose();
     systemPrompt.dispose();
     super.onClose();
   }

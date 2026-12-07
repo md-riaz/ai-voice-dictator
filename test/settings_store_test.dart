@@ -98,6 +98,12 @@ void main() {
       );
       await store.setLiveModel('gemini-custom');
       expect(store.liveModel(), 'gemini-custom');
+      await store.setLiveModel(SettingsStore.defaultLiveModel);
+      expect(store.liveModel(), SettingsStore.defaultLiveModel);
+      expect(
+        (await SharedPreferences.getInstance()).containsKey('live_model'),
+        isFalse,
+      );
       expect(store.model(), 'gemini-old');
     },
   );

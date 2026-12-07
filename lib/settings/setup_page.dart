@@ -371,7 +371,7 @@ extension _SetupPage on _SettingsViewState {
           contentPadding: EdgeInsets.zero,
           title: const Text('Live transcription'),
           subtitle: const Text(
-            'On: type as you speak. Off: insert when you stop. In other apps, use hands-free mode for live typing.',
+            'On: preview speech in the HUD and type confirmed phrases. Off: insert when you stop. In other apps, use hands-free mode for live typing.',
           ),
           value: controller.streamPreview,
           onChanged: controller.setStreamPreview,
@@ -386,8 +386,37 @@ extension _SetupPage on _SettingsViewState {
           tilePadding: EdgeInsets.zero,
           shape: const Border(),
           collapsedShape: const Border(),
-          title: const Text('Troubleshooting'),
+          title: const Text('Advanced'),
+          childrenPadding: const EdgeInsets.only(top: 12, bottom: 8),
+          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            TextField(
+              controller: controller.liveModelInput,
+              decoration: const InputDecoration(
+                labelText: 'Live model ID',
+                helperText:
+                    'Use a Live transcription model supported by your API key.',
+                helperMaxLines: 2,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              children: [
+                VeloraButton(
+                  label: 'Save live model',
+                  onPressed: () => _saveLiveModel(reset: false),
+                ),
+                VeloraButton(
+                  label: 'Reset to default',
+                  variant: VeloraButtonVariant.outline,
+                  onPressed: () => _saveLiveModel(reset: true),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Divider(),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Type text instead of pasting'),

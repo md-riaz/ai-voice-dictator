@@ -613,17 +613,42 @@ void main() {
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(store.savedStreamPreview, true);
-    final troubleshooting = find.text('Troubleshooting');
+    final advanced = find.text('Advanced');
     await tester.scrollUntilVisible(
-      troubleshooting,
+      advanced,
       250,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
     expect(find.text('Type text instead of pasting'), findsNothing);
-    await tester.tap(troubleshooting);
+    expect(find.text('Live model ID'), findsNothing);
+    await tester.tap(advanced);
     await tester.pumpAndSettle();
     expect(find.text('Type text instead of pasting'), findsOneWidget);
+    final input = find.widgetWithText(TextField, 'Live model ID');
+    final save = find.text('Save live model');
+    final reset = find.text('Reset to default');
+    await tester.ensureVisible(input);
+    await tester.enterText(input, 'models/gemini-live-custom');
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(store.savedLiveModel, SettingsStore.defaultLiveModel);
+    expect(
+      find.text('Enter a live model ID, not a URL or a models/ path.'),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(input);
+    await tester.enterText(input, ' gemini-live-custom ');
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(store.savedLiveModel, 'gemini-live-custom');
+    await tester.ensureVisible(reset);
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(store.savedLiveModel, SettingsStore.defaultLiveModel);
+    expect(controller.liveModelInput.text, SettingsStore.defaultLiveModel);
     for (final removedSetting in [
       'Live output',
       'Live model',

@@ -22,7 +22,7 @@ You can also dictate in other applications with the global shortcuts while a sma
 
 ### Floating HUD in action
 
-**Listening:** The HUD shows the recording time and microphone activity.
+**Listening:** The HUD shows the recording time and microphone activity. In Live mode, it also previews partial speech while the app waits for confirmed text to type.
 
 ![Floating HUD listening while recording audio.](docs/images/hud-listening.png)
 
@@ -54,11 +54,20 @@ To make a release build, run `flutter build windows --release`. The application 
 
 Automated tests use test doubles for Gemini and do not need an API key. A live dictation test needs a Gemini API key configured in the app, a microphone, network access, and permission for desktop apps to use the microphone. Avoid sharing keys, private transcripts, or recordings in logs, issues, or screenshots.
 
-Debug builds retain the latest batch recording, including cancelled recordings, before audio normalization in the `ai_voice_dictator_debug_audio` folder inside the system temporary directory (`%TEMP%` on Windows). This file can contain private speech. Live and release builds do not create these debug copies.
+Raw audio debug copies are off by default. To troubleshoot with synthetic speech, use `flutter run -d windows --dart-define=SAVE_DEBUG_AUDIO=true`. This opt-in debug build retains the latest batch recording before normalization, including cancelled recordings, in the `ai_voice_dictator_debug_audio` folder under the system temporary directory. Delete that copy when done. Live and release builds never create it.
 
 The app's Dart entry point is `lib/main.dart`; `lib/dictation_controller.dart` coordinates dictation, `lib/services/` contains audio, Gemini, and desktop integrations, and `lib/settings/` contains the setup and playground UI. The Windows shortcut hook and overlay live in `windows/runner/flutter_window.cpp`. See [AGENTS.md](AGENTS.md) for implementation and verification guidance.
 
-To publish a new Windows release, update `version` in `pubspec.yaml`, push the change, and run **Windows release** from the repository's Actions tab. The workflow uses the version before the `+` build number as the Git tag and creates an installer; existing tags are rejected.
+### Windows release checklist
+
+Update `version` in `pubspec.yaml`. Build and smoke-test the same revision you intend to publish. Run `flutter build windows --release`, then use Inno Setup with `.github/windows-installer.iss` (see the packaging command in `.github/workflows/windows-release.yml`). Install the resulting Setup EXE on a test Windows desktop. With a temporary Gemini test key and non-private speech, check:
+
+- Press the physical dictation shortcut and speak immediately; the first word appears in Playground.
+- With live transcription enabled, speak, pause, and speak again; confirmed text arrives during recording and the final text is complete after Stop.
+- With live transcription off, start in one test editor and move focus to another before batch delivery; only the focused editor receives the text.
+- Press Esc during recording and during processing; there is no later insertion or new history entry for an attempt cancelled before delivery.
+
+Push the tested revision and run **Windows release** from the repository's Actions tab with the smoke-test checkbox selected only after these checks pass. The version before the `+` build number becomes the Git tag. Published versions are not overwritten; bump the version for a new build.
 
 ### Live transcription latency benchmark
 
@@ -90,6 +99,17 @@ try {
 
 The test skips unless both environment variables are set. It checks that the live typing transport commits the first phrase before stop and returns both phrases at completion. It does not test microphone capture, shortcuts, or UI insertion. It can consume Gemini quota.
 
+### Live transcription diagnostics
+
+For a separate developer log, close any running copy, then start a diagnostic build from PowerShell:
+
+```powershell
+$audit = (Join-Path $env:TEMP "voice-dictator-live-$(Get-Date -Format yyyyMMdd-HHmmss).log").Replace('\', '/')
+flutter run -d windows --no-pub "--dart-define=LIVE_AUDIT_PATH=$audit"
+```
+
+In Playground, speak, pause, then speak again a few times. The log records setup, retries, pause finalization, response flags, and fallback timings, not audio, transcript text, or API keys. A drain timeout with `socketState=1` means the socket was still open; check `waitingFor` and the preceding `drain frame` lines to see which completion condition was missing. To follow the file from another PowerShell session, use `Get-Content -LiteralPath <log-path> -Wait` after the first attempt creates it. Delete the temporary log when done.
+
 ## Use
 
 On first launch, open Setup, save a Gemini API key, and select and test a microphone. Home includes a playground: click its text box before dictating. Hold Ctrl+Win to dictate, or Ctrl+Win+Alt to translate, and release to finish. Press Ctrl+Win+Space to start hands-free and press it again to finish. Esc cancels recording or processing. A separate non-activating overlay shows progress while the main window stays open. Use the close button or tray menu to keep the app in the system tray, reopen it, pause/resume, or exit.
@@ -97,6 +117,8 @@ On first launch, open Setup, save a Gemini API key, and select and test a microp
 Audio processing automatically shortens detected low-energy pauses over 1.5 seconds while retaining 400 ms after and 250 ms before speech. Low-contrast audio is left unchanged. Energy detection cannot reliably distinguish quiet speech from noise and may remove quiet speech. Processing happens locally; the resulting audio is sent to Gemini through the existing transcription flow.
 
 Setup has one Live transcription switch, on by default unless you previously turned it off. Off inserts the transcript after you stop. On types each final segment as it arrives and saves the raw transcript in history. In other applications, use the hands-free shortcut (Ctrl+Win+Space) to release the modifiers while typing. If live transcription fails, the app transcribes the full recording after you stop. If typing already began, the recovery transcript goes to history and the clipboard to avoid inserting duplicate text. Cancelling stops delivery and deletes the temporary recording when capture ends.
+
+If Gemini changes its Live transcription model ID, use Setup → Advanced → Live model ID to save a compatible replacement. It applies to the next recording and does not change the batch model. Reset to default removes the override.
 
 With live transcription enabled, the translation shortcut previews the source language and inserts the translation after you stop. If text translation fails, the batch model can translate the full recording.
 

@@ -189,8 +189,6 @@ class DictationController extends VeloraController {
         seconds.value = 0;
         message.value = '';
         hud.value = HudState.preparing;
-        await desktop.updateHud(hud.value.name, message.value, seconds.value);
-        await desktop.showHud();
         final liveEnabled = settings.streamPreview();
         dictation.onLivePreview = liveEnabled
             ? (text) {
@@ -214,7 +212,7 @@ class DictationController extends VeloraController {
                 );
               }
             : null;
-        await dictation
+        final capture = dictation
             .start(translate: translate)
             .timeout(
               const Duration(seconds: 10),
@@ -226,6 +224,7 @@ class DictationController extends VeloraController {
                 );
               },
             );
+        await Future.wait([capture, _showPreparingHud()]);
         if (_cancelRequested) {
           await dictation.cancel();
           await desktop.setRecording(false);
@@ -344,6 +343,18 @@ class DictationController extends VeloraController {
       _busy = false;
       _operationDone?.complete();
       _operationDone = null;
+    }
+  }
+
+  Future<void> _showPreparingHud() async {
+    try {
+      await desktop
+          .updateHud(hud.value.name, message.value, seconds.value)
+          .timeout(const Duration(milliseconds: 250));
+      if (_cancelRequested) return;
+      await desktop.showHud().timeout(const Duration(milliseconds: 250));
+    } catch (error) {
+      debugPrint('Preparing overlay unavailable: ${error.runtimeType}');
     }
   }
 

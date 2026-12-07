@@ -123,9 +123,11 @@ void main() {
 
   testWidgets('HTTP 429 at upgrade is terminal', (tester) async {
     var attempts = 0;
+    final audit = <String>[];
     final service = LiveTranscribeService(
       apiKey: 'test-key',
       model: 'gemini-3.5-transcribe-live',
+      onAudit: audit.add,
       connect: () async {
         attempts++;
         throw const WebSocketException('rate limited', 429);
@@ -138,6 +140,8 @@ void main() {
     expect(attempts, 1);
     expect(service.quotaExceeded, isTrue);
     expect(service.failed, isTrue);
+    expect(audit, contains(contains('httpStatus=429')));
+    expect(audit.join(), isNot(contains('rate limited')));
   });
 
   testWidgets('quota closes are terminal', (tester) async {
@@ -225,7 +229,7 @@ void main() {
       socket.receive({'setupComplete': {}});
       await tester.pump();
       service.add(_pcm(100, 1));
-      socket.content(segment: 'earlier text');
+      socket.content(segment: 'earlier text', generationComplete: true);
       final finishing = service.finish();
       await tester.pump();
       expect(socket.sent[1], {
@@ -235,9 +239,6 @@ void main() {
       expect(socket.sent.last, {
         'realtimeInput': {'activityEnd': <String, Object>{}},
       });
-      socket.content(generationComplete: true);
-      await tester.pump();
-      expect(socket.closed, isFalse);
       socket.content(segment: 'last words');
       await tester.pump();
       expect(socket.closed, isFalse);
@@ -266,7 +267,7 @@ void main() {
     await tester.pump();
     socket.receive({'setupComplete': {}});
     await tester.pump();
-    service.add(_pcm(3200, 1));
+    service.add(_pcm(9600, 1));
     service.add(_pcm(19200, 0));
     expect(socket.sent.last['realtimeInput'], {'activityEnd': {}});
     service.add(_pcm(3200, 2));
@@ -284,16 +285,61 @@ void main() {
     expect(service.failed, isFalse);
   });
 
+  testWidgets('a 700ms blip and a slow final keep the live socket open', (
+    tester,
+  ) async {
+    final socket = _FakeSocket();
+    final service = LiveTranscribeService(
+      apiKey: 'test-key',
+      model: 'gemini-3.5-transcribe-live',
+      manualActivity: true,
+      splitOnPauses: true,
+      connect: () async => socket,
+    );
+    final finals = <String>[];
+    service.finalSegment.listen(finals.add);
+    service.start();
+    await tester.pump();
+    socket.receive({'setupComplete': {}});
+    await tester.pump();
+
+    service.add(_pcm(3200, 1));
+    service.add(_pcm(19200, 0));
+    expect(socket.sent.last['realtimeInput'], contains('audio'));
+    service.add(_pcm(9600, 2));
+    service.add(_pcm(19200, 0));
+    expect(socket.sent.last['realtimeInput'], {'activityEnd': {}});
+
+    service.add(_pcm(3200, 3));
+    socket.content(done: true, generationComplete: true);
+    await tester.pump(const Duration(seconds: 9));
+    expect(socket.closed, isFalse);
+    expect(service.failed, isFalse);
+    socket.content(segment: 'late final');
+    await tester.pump();
+    expect(finals, ['late final']);
+    expect(socket.audio.last, _pcm(3200, 3));
+
+    final finishing = service.finish();
+    await tester.pump();
+    socket.content(segment: 'short last word', generationComplete: true);
+    await finishing;
+    expect(finals, ['late final', 'short last word']);
+    expect(service.failed, isFalse);
+  });
+
   testWidgets('missing finish acknowledgment requires batch recovery', (
     tester,
   ) async {
     final socket = _FakeSocket();
     const drainTimeout = Duration(milliseconds: 100);
+    final audit = <String>[];
     final service = LiveTranscribeService(
       apiKey: 'test-key',
       model: 'gemini-3.5-transcribe-live',
       connect: () async => socket,
       drainTimeout: drainTimeout,
+      onAudit: audit.add,
     );
     service.start();
     await tester.pump();
@@ -309,6 +355,15 @@ void main() {
 
     expect(service.failed, isTrue);
     expect(socket.closed, isTrue);
+    expect(
+      audit,
+      contains(
+        contains('finalText=true generationComplete=false turnComplete=true'),
+      ),
+    );
+    expect(audit, contains(contains('drain timeout socketState=1 frames=1')));
+    expect(audit, contains(contains('waitingFor=finalAudioCoverage')));
+    expect(audit.join(), isNot(contains('earlier segment')));
   });
 }
 
@@ -323,6 +378,9 @@ class _FakeSocket extends Stream<dynamic> implements WebSocket {
   final _messages = StreamController<Object?>(sync: true);
   final sent = <Map<String, dynamic>>[];
   bool closed = false;
+
+  @override
+  int get readyState => closed ? WebSocket.closed : WebSocket.open;
 
   @override
   int? closeCode;

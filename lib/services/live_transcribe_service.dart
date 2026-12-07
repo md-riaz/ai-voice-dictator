@@ -12,18 +12,19 @@ class LiveTranscribeService {
     this.manualActivity = false,
     this.splitOnPauses = false,
     this.onStatus,
+    this.onAudit,
     Future<WebSocket> Function()? connect,
     this.connectionTimeout = const Duration(seconds: 5),
-    this.drainTimeout = const Duration(seconds: 4),
+    this.drainTimeout = const Duration(seconds: 10),
     this.rotationInterval = const Duration(minutes: 9, seconds: 30),
   }) : assert(!splitOnPauses || manualActivity),
        _connect = connect ?? (() => _openSocket(apiKey, connectionTimeout));
 
   static const connecting = 'Connecting…';
   static const listening = 'Listening';
-  static const unavailable = 'Live connection lost';
+  static const unavailable = 'Live transcription unavailable';
   static const _frameBytes = 3200;
-  static const _maxBufferedBytes = _frameBytes * 150;
+  static const _maxBufferedBytes = _frameBytes * 200;
   static const _path =
       '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
@@ -33,6 +34,7 @@ class LiveTranscribeService {
   final bool manualActivity;
   final bool splitOnPauses;
   final void Function(String)? onStatus;
+  final void Function(String)? onAudit;
   final Future<WebSocket> Function() _connect;
   final Duration connectionTimeout;
   final Duration drainTimeout;
@@ -102,6 +104,7 @@ class LiveTranscribeService {
   Future<void> _open() async {
     if (_closed) return;
     if (!failed) onStatus?.call(connecting);
+    onAudit?.call('socket connecting');
     var abandoned = false;
     final WebSocket socket;
     try {
@@ -119,6 +122,9 @@ class LiveTranscribeService {
           );
     } catch (error) {
       final status = error is WebSocketException ? error.httpStatusCode : null;
+      onAudit?.call(
+        'socket upgrade failed type=${error.runtimeType} httpStatus=$status',
+      );
       if (status == 429) _quotaExceeded = true;
       await _retryOrStop(
         transient:
@@ -137,6 +143,7 @@ class LiveTranscribeService {
       (message) => _receive(connection, message),
       onError: (Object error) {
         if (_connection != connection) return;
+        onAudit?.call('socket error type=${error.runtimeType}');
         _quotaExceeded |=
             (error is WebSocketException && error.httpStatusCode == 429) ||
             _isQuota(socket.closeReason);
@@ -145,6 +152,7 @@ class LiveTranscribeService {
       onDone: () {
         if (_connection != connection) return;
         final code = socket.closeCode;
+        onAudit?.call('socket closed code=$code');
         _quotaExceeded |= _isQuota(socket.closeReason);
         _disconnected(
           connection,
@@ -173,7 +181,10 @@ class LiveTranscribeService {
 
     if (!await connection.ready.future.timeout(
       connectionTimeout,
-      onTimeout: () => false,
+      onTimeout: () {
+        onAudit?.call('setup timeout socketState=${socket.readyState}');
+        return false;
+      },
     )) {
       _detach();
       await _retryOrStop(transient: connection.mayRetry);
@@ -185,6 +196,7 @@ class LiveTranscribeService {
     _flush(connection);
     if (_connection != connection) return;
     if (!failed) onStatus?.call(listening);
+    onAudit?.call('socket ready');
     if (!_ending) {
       _rotateTimer = Timer(rotationInterval, () {
         _transition = _rotate(connection);
@@ -196,6 +208,7 @@ class LiveTranscribeService {
     if (_closed) return;
     if (transient && !_quotaExceeded && !_retried && !_ending) {
       _retried = true;
+      onAudit?.call('retrying live connection');
       await _open();
     } else {
       _unavailable();
@@ -226,23 +239,50 @@ class LiveTranscribeService {
 
   Future<bool> _endActivity(_Connection connection) async {
     final drained = connection.drained = Completer<bool>();
+    onAudit?.call(
+      'sent ${manualActivity ? 'activityEnd' : 'audioStreamEnd'} '
+      'audioMs=${connection.sentBytes ~/ 32} interimPending=${connection.interimPending}',
+    );
     _send(connection, {
       'realtimeInput': manualActivity
           ? {'activityEnd': <String, Object>{}}
           : {'audioStreamEnd': true},
     });
     _checkDrain(connection);
-    return drained.future.timeout(drainTimeout, onTimeout: () => false);
+    return drained.future.timeout(
+      drainTimeout,
+      onTimeout: () {
+        onAudit?.call(
+          'drain timeout socketState=${connection.socket.readyState} '
+          'frames=${connection.drainFrames} finalSeen=${connection.hasDrainTranscript} '
+          'completionAccepted=${connection.activityFinalized} interimPending=${connection.interimPending} '
+          'finalEndSeconds=${connection.finalEndSeconds} '
+          'waitingFor=${connection.interimPending
+              ? 'interimResolution'
+              : !manualActivity
+              ? 'finalAudioCoverage'
+              : !connection.hasDrainTranscript
+              ? 'freshFinalText'
+              : 'generationComplete'}',
+        );
+        return false;
+      },
+    );
   }
 
   Future<void> _finishPause(_Connection connection) async {
+    onAudit?.call('pause detected; requesting final');
     if (!await _endActivity(connection)) {
+      onAudit?.call('pause finalization failed');
       if (!_closed) _unavailable();
       return;
     }
+    onAudit?.call('pause finalized');
     connection.drained = null;
+    connection.drainFrames = 0;
     connection.sentBytes = 0;
     connection.quietBytes = 0;
+    connection.activeBytes = 0;
     connection.hasDrainTranscript = false;
     connection.activityFinalized = false;
     _pause = null;
@@ -260,8 +300,9 @@ class LiveTranscribeService {
     // At 16 kHz PCM16, 32 bytes are one millisecond. Turn boundaries can
     // precede final input transcripts, so require coverage of the sent audio.
     if (manualActivity
-        ? connection.activityFinalized
+        ? connection.activityFinalized && connection.hasDrainTranscript
         : (connection.finalEndSeconds ?? 0) * 32000 >= connection.sentBytes) {
+      onAudit?.call('drain confirmed frames=${connection.drainFrames}');
       drained.complete(true);
     }
   }
@@ -290,6 +331,7 @@ class LiveTranscribeService {
           continue;
         }
         connection.quietBytes = quiet ? connection.quietBytes + length : 0;
+        if (!quiet) connection.activeBytes += length;
       }
       if (manualActivity && !connection.sentAudio) {
         _send(connection, {
@@ -309,7 +351,9 @@ class LiveTranscribeService {
       offset = end;
       if (!partial &&
           splitOnPauses &&
-          connection.quietBytes >= _frameBytes * 6) {
+          connection.quietBytes >= _frameBytes * 6 &&
+          (connection.activeBytes >= _frameBytes * 3 ||
+              connection.interimPending)) {
         pause = true;
         break;
       }
@@ -347,6 +391,8 @@ class LiveTranscribeService {
       return;
     }
     if (json['error'] case final Map<String, dynamic> error) {
+      final code = error['code'];
+      onAudit?.call('provider error code=${code is int ? code : 'unknown'}');
       _quotaExceeded |=
           error['code'] == 429 ||
           error['code'] == 8 ||
@@ -358,7 +404,30 @@ class LiveTranscribeService {
     if (json.containsKey('setupComplete') && !connection.ready.isCompleted) {
       connection.ready.complete(true);
     }
-    if (json['serverContent'] case final Map<String, dynamic> content) {
+    final serverContent = json['serverContent'];
+    if (onAudit != null && connection.drained?.isCompleted == false) {
+      connection.drainFrames++;
+      if (serverContent is Map<String, dynamic>) {
+        final finalText = serverContent['inputTranscription'];
+        final hasFinal =
+            finalText is Map &&
+            finalText['text'] is String &&
+            (finalText['text'] as String).trim().isNotEmpty;
+        onAudit?.call(
+          'drain frame #${connection.drainFrames} '
+          'interim=${serverContent.containsKey('interimInputTranscription')} '
+          'finalField=${finalText is Map} finalText=$hasFinal '
+          'generationComplete=${serverContent['generationComplete'] == true} '
+          'turnComplete=${serverContent['turnComplete'] == true} '
+          'interrupted=${serverContent['interrupted'] == true}',
+        );
+      } else {
+        onAudit?.call(
+          'drain frame #${connection.drainFrames} without serverContent',
+        );
+      }
+    }
+    if (serverContent case final Map<String, dynamic> content) {
       if (content['interimInputTranscription'] case {
         'text': final String text,
       }) {
@@ -389,7 +458,7 @@ class LiveTranscribeService {
         if (!failed && text.trim().isNotEmpty) _final.add(text);
       }
       if (content['generationComplete'] == true &&
-          connection.hasDrainTranscript) {
+          connection.drained?.isCompleted == false) {
         connection.activityFinalized = true;
       }
       _checkDrain(connection);
@@ -411,6 +480,7 @@ class LiveTranscribeService {
     if (_failed) return;
     _failed = true;
     onStatus?.call(unavailable);
+    onAudit?.call('live unavailable');
   }
 
   void _unavailable() {
@@ -503,6 +573,8 @@ class _Connection {
   StreamSubscription<dynamic>? subscription;
   int sentBytes = 0;
   int quietBytes = 0;
+  int activeBytes = 0;
+  int drainFrames = 0;
   double? finalEndSeconds;
   bool get sentAudio => sentBytes != 0;
   bool mayRetry = true;

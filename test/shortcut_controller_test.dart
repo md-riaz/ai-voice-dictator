@@ -47,10 +47,14 @@ class FakeDictation implements DictationService {
 class FakeDesktop implements DesktopService {
   int hidden = 0;
   bool foreground = true;
+  Future<void>? hudUpdate;
   @override
   bool isAppForeground() => foreground;
   @override
-  Future<void> updateHud(String state, String message, int seconds) async {}
+  Future<void> updateHud(String state, String message, int seconds) async {
+    await hudUpdate;
+  }
+
   @override
   Future<void> showHud() async {}
   @override
@@ -227,6 +231,18 @@ void main() {
     service.ready.complete();
     await pending;
     expect(controller.hud.value, HudState.listening);
+    await controller.cancel();
+  });
+  test('microphone startup does not wait for the preparing overlay', () async {
+    final service = FakeDictation();
+    final overlay = Completer<void>();
+    final desktop = FakeDesktop()..hudUpdate = overlay.future;
+    final controller = DictationController(service, FakeSettings(), desktop);
+    final pending = controller.toggle();
+    await Future<void>.delayed(Duration.zero);
+    expect(service.events, ['start']);
+    overlay.complete();
+    await pending;
     await controller.cancel();
   });
   test('suspend cancels recording and blocks starts until resume', () async {

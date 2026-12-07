@@ -429,7 +429,7 @@ class AudioService {
         return null;
       }
       final file = File(path);
-      if (kDebugMode) {
+      if (kDebugMode && const bool.fromEnvironment('SAVE_DEBUG_AUDIO')) {
         try {
           await preserveDebugRecording(file, await getTemporaryDirectory());
         } catch (error) {

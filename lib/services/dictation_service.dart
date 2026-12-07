@@ -88,8 +88,19 @@ class DictationService {
   }
 
   final List<String> _audit = [];
+  static const _liveAuditPath = String.fromEnvironment('LIVE_AUDIT_PATH');
   void _recordAudit(String event) {
     if (_audit.length < 500) _audit.add(event);
+    if (_liveAuditPath.isNotEmpty) {
+      try {
+        File(_liveAuditPath).writeAsStringSync(
+          '${DateTime.now().toIso8601String()} $event\n',
+          mode: FileMode.append,
+        );
+      } on FileSystemException {
+        return;
+      }
+    }
   }
 
   Future<void> start({bool translate = false}) async {
@@ -123,16 +134,24 @@ class DictationService {
     } else {
       final playground = playgroundActive?.call() == true;
       final target = playground ? 0 : desktop.captureTarget();
+      void liveAudit(String event) {
+        if (generation != _generation) return;
+        _recordAudit('Live +${startupClock.elapsedMilliseconds}ms $event');
+      }
+
       void update(String message) {
         if (generation == _generation) preview(message);
       }
 
       final typing = !translate;
+      liveAudit(
+        'start mode=${typing ? 'dictation' : 'translation'} target=${playground ? 'playground' : 'external'}',
+      );
       final transport =
           createLiveTransport?.call(update) ??
           LiveTranscribeService(
             apiKey: key,
-            model: SettingsStore.defaultLiveModel,
+            model: settings.liveModel(),
             languageCodes: [
               if (_transcriptionLanguage != 'auto') _transcriptionLanguage,
             ],
@@ -140,25 +159,55 @@ class DictationService {
             manualActivity: true,
             splitOnPauses: typing,
             onStatus: update,
+            onAudit: liveAudit,
           );
       final live = _LiveDictation(transport, typing: typing);
-      if (!typing) {
-        transport.interim.listen((partial) {
-          if (!transport.failed) {
-            update(live.text.isEmpty ? partial : '${live.text} $partial');
+      var finals = 0;
+      var totalWords = 0;
+      var firstInterim = true;
+      transport.interim.listen((partial) {
+        if (transport.failed) return;
+        if (firstInterim && partial.trim().isNotEmpty) {
+          firstInterim = false;
+          liveAudit('first interim received');
+        }
+        if (typing) {
+          if (identical(_livePreview, live)) {
+            update(
+              partial.trim().isEmpty
+                  ? LiveTranscribeService.listening
+                  : partial,
+            );
           }
-        });
-      }
+        } else {
+          update(live.text.isEmpty ? partial : '${live.text} $partial');
+        }
+      });
       transport.finalSegment.listen((segment) {
         if (generation != _generation || segment.trim().isEmpty) return;
+        final sequence = ++finals;
+        final words = segment.trim().split(RegExp(r'\s+')).length;
+        totalWords += words;
+        liveAudit('final #$sequence words=$words totalWords=$totalWords');
         final delta = live.text.isEmpty ? segment.trim() : ' ${segment.trim()}';
         live.text += delta;
         if (!live.typing) {
           update(live.text);
           return;
         }
+        if (identical(_livePreview, live) && !transport.failed) {
+          update(LiveTranscribeService.listening);
+        }
         live.delivery = live.delivery.then((_) async {
-          if (generation != _generation || live.deliveryFailed) return;
+          if (generation != _generation) return;
+          if (live.deliveryFailed) {
+            liveAudit(
+              'typing #$sequence skipped after earlier delivery failure',
+            );
+            return;
+          }
+          var stage = 'focus check';
+          liveAudit('typing #$sequence checking target');
           try {
             await _checkPasswordField();
             if (generation != _generation) return;
@@ -170,6 +219,8 @@ class DictationService {
                 throw StateError('Playground lost focus.');
               }
               live.deliveryAttempted = true;
+              stage = 'playground insertion';
+              liveAudit('typing #$sequence started words=$words');
               if (insertPlayground?.call(delta) != true) {
                 throw StateError('Playground lost focus.');
               }
@@ -178,14 +229,28 @@ class DictationService {
                 throw StateError('Target window changed.');
               }
               live.deliveryAttempted = true;
+              stage = 'Windows input dispatch';
+              liveAudit('typing #$sequence started words=$words');
               await desktop.typeText(
                 delta,
                 target,
                 active: () => generation == _generation,
               );
             }
-          } catch (_) {
+            liveAudit(
+              'typing #$sequence ${playground ? 'inserted' : 'dispatched'} words=$words',
+            );
+          } catch (error) {
             live.deliveryFailed = true;
+            final reason = switch (error) {
+              DictationException(:final code) => code,
+              StateError(:final message)
+                  when message ==
+                      'Release the shortcut keys to type the transcript.' =>
+                'modifiers held',
+              _ => error.runtimeType.toString(),
+            };
+            liveAudit('typing #$sequence failed at $stage: $reason');
           }
         });
       });

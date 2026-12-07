@@ -414,7 +414,10 @@ class SettingsStore {
     if (!validModel(value)) {
       throw const FormatException('Invalid Gemini live model ID.');
     }
-    await _prefs.setString('live_model', value);
+    final saved = value == defaultLiveModel
+        ? await _prefs.remove('live_model')
+        : await _prefs.setString('live_model', value);
+    if (!saved) throw StateError('Could not save the Gemini live model.');
   }
 
   Future<void> setLanguage(String value) async {

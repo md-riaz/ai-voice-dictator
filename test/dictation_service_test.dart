@@ -145,6 +145,8 @@ class FakeLiveTransport extends LiveTranscribeService {
   Stream<String> get interim => _interim.stream;
   @override
   Stream<String> get finalSegment => _final.stream;
+  void emitInterim(String text) => _interim.add(text);
+  void emitFinal(String text) => _final.add(text);
   @override
   void start() {}
   @override
@@ -386,38 +388,48 @@ void main() {
     expect(await file.exists(), isFalse);
   });
 
-  test(
-    'types final segments once without HUD text or a follow-up request',
-    () async {
-      final dir = await Directory.systemTemp.createTemp('dictation_test');
-      addTearDown(() => dir.delete(recursive: true));
-      final file = File('${dir.path}/audio.wav');
-      await file.writeAsBytes(List.filled(9000, 1));
-      final settings = FakeSettings();
-      final preview = <String>[];
-      final service = DictationService(
-        settings,
-        FakeAudio(file),
-        FakeDesktop(settings.events),
-        createLiveTransport: (_) => FakeLiveTransport(['Hello,', 'world?']),
-        formatTranscript: (text, {targetLanguage}) async {
-          fail('Live dictation must not send a text request.');
-        },
-        transcribe: (_, _, _, _, _, _, _) async {
-          fail('Successful live dictation must not send batch audio.');
-        },
-      )..onLivePreview = preview.add;
-      await service.start();
-      await service.finish();
-      expect(preview, isEmpty);
-      expect(settings.events, [
-        'type:Hello,',
-        'type: world?',
-        'copy:Hello, world?',
-        'history:Hello, world?',
-      ]);
-    },
-  );
+  test('previews interim text but types only final segments without a follow-up request', () async {
+    final dir = await Directory.systemTemp.createTemp('dictation_test');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/audio.wav');
+    await file.writeAsBytes(List.filled(9000, 1));
+    final settings = FakeSettings();
+    final preview = <String>[];
+    final transport = FakeLiveTransport(['world?']);
+    final service = DictationService(
+      settings,
+      FakeAudio(file),
+      FakeDesktop(settings.events),
+      createLiveTransport: (_) => transport,
+      formatTranscript: (text, {targetLanguage}) async {
+        fail('Live dictation must not send a text request.');
+      },
+      transcribe: (_, _, _, _, _, _, _) async {
+        fail('Successful live dictation must not send batch audio.');
+      },
+    )..onLivePreview = preview.add;
+    await service.start();
+    transport.emitInterim('Helo');
+    transport.emitInterim('Hello');
+    await Future<void>.delayed(Duration.zero);
+    expect(preview, ['Helo', 'Hello']);
+    expect(settings.events, isEmpty);
+
+    transport.emitFinal('Hello,');
+    await Future<void>.delayed(Duration.zero);
+    expect(preview.last, LiveTranscribeService.listening);
+    expect(settings.events, ['type:Hello,']);
+
+    transport.emitInterim('world');
+    await service.finish();
+    expect(preview, ['Helo', 'Hello', LiveTranscribeService.listening]);
+    expect(settings.events, [
+      'type:Hello,',
+      'type: world?',
+      'copy:Hello, world?',
+      'history:Hello, world?',
+    ]);
+  });
 
   for (final translationFails in [false, true]) {
     test(

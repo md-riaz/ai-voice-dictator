@@ -10,7 +10,6 @@ import 'services/password_guard.dart';
 import 'settings/settings_controller.dart';
 import 'settings/settings_service.dart';
 import 'settings/settings_store.dart';
-import 'ui/floating_hud.dart';
 
 // ignore_for_file: deprecated_member_use
 class AppModule {
@@ -111,12 +110,7 @@ class AppModule {
         onAutoStartChanged: desktop.autoStartAvailable
             ? desktop.setAutoStart
             : null,
-        initialError:
-            startupError ??
-            (controller.hud.value == HudState.error &&
-                    controller.message.value.isNotEmpty
-                ? controller.message.value
-                : null),
+        initialError: startupError,
       );
 
   Future<void> closeSettings() async {

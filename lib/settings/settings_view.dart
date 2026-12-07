@@ -97,6 +97,21 @@ class _SettingsViewState extends State<SettingsView> {
     }
   }
 
+  Future<void> _saveLiveModel({required bool reset}) async {
+    var message = reset ? 'Live model reset to default.' : 'Live model saved.';
+    try {
+      await controller.saveLiveModel(reset: reset);
+    } on FormatException {
+      message = 'Enter a live model ID, not a URL or a models/ path.';
+    } catch (_) {
+      message = 'Could not save the Gemini live model.';
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
   Widget _modelPicker() {
     final choice = controller.modelChoice;
     final options = {...controller.batchModels, if (choice != 'custom') choice};
