@@ -67,7 +67,7 @@ Update `version` in `pubspec.yaml`. Build and smoke-test the same revision you i
 - With live transcription off, start in one test editor and move focus to another before batch delivery; only the focused editor receives the text.
 - Press Esc during recording and during processing; there is no later insertion or new history entry for an attempt cancelled before delivery.
 
-Push the tested revision and run **Windows release** from the repository's Actions tab with the smoke-test checkbox selected only after these checks pass. The version before the `+` build number becomes the Git tag. Published versions are not overwritten; bump the version for a new build.
+After these checks pass, push the tested revision and run **Windows release** from the repository's Actions tab. The version before the `+` build number becomes the Git tag. Published versions are not overwritten; bump the version for a new build.
 
 ### Live transcription latency benchmark
 

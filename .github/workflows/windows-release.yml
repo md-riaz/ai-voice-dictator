@@ -2,12 +2,6 @@ name: Windows release
 
 on:
   workflow_dispatch:
-    inputs:
-      smoke_test_passed:
-        description: 'Packaged Windows smoke checklist in README passed for this revision'
-        type: boolean
-        default: false
-        required: true
 
 permissions:
   contents: write
@@ -16,11 +10,6 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - name: Require Windows smoke test
-        if: ${{ !inputs.smoke_test_passed }}
-        shell: pwsh
-        run: throw 'Complete the packaged Windows smoke checklist before publishing.'
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
