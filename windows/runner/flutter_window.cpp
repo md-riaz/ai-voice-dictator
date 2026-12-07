@@ -8,11 +8,76 @@
 #include <gdiplus.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <appmodel.h>
+#include <shobjidl_core.h>
+#include <winrt/Windows.ApplicationModel.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Services.Store.h>
 
 #include "flutter/generated_plugin_registrant.h"
 
 namespace {
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> keys;
+
+winrt::fire_and_forget RunStoreUpdate(
+    HWND window, bool install,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  try {
+    UINT32 length = 0;
+    const auto status = GetCurrentPackageFullName(&length, nullptr);
+    if (status == APPMODEL_ERROR_NO_PACKAGE) {
+      result->Success();
+      co_return;
+    }
+    if (status != ERROR_INSUFFICIENT_BUFFER) {
+      winrt::check_hresult(HRESULT_FROM_WIN32(status));
+    }
+    const auto package = winrt::Windows::ApplicationModel::Package::Current();
+    if (package.SignatureKind() !=
+        winrt::Windows::ApplicationModel::PackageSignatureKind::Store) {
+      result->Success();
+      co_return;
+    }
+
+    const auto family = package.Id().FamilyName();
+    const auto store = winrt::Windows::Services::Store::StoreContext::GetDefault();
+    winrt::check_hresult(store.as<IInitializeWithWindow>()->Initialize(window));
+    const auto updates = co_await store.GetAppAndOptionalStorePackageUpdatesAsync();
+    if (!keys) co_return;
+    using winrt::Windows::Services::Store::StorePackageUpdate;
+    using winrt::Windows::Services::Store::StorePackageUpdateState;
+    auto app_updates = winrt::single_threaded_vector<StorePackageUpdate>();
+    for (const auto& update : updates) {
+      if (update.Package().Id().FamilyName() == family) {
+        if (!install) {
+          result->Success(flutter::EncodableValue(winrt::to_string(family)));
+          co_return;
+        }
+        app_updates.Append(update);
+      }
+    }
+    if (app_updates.Size() == 0) {
+      result->Success();
+      co_return;
+    }
+    const auto outcome =
+        co_await store.RequestDownloadAndInstallStorePackageUpdatesAsync(app_updates);
+    if (!keys) co_return;
+    switch (outcome.OverallState()) {
+      case StorePackageUpdateState::Completed:
+        result->Success(flutter::EncodableValue("completed"));
+        break;
+      case StorePackageUpdateState::Canceled:
+        result->Success(flutter::EncodableValue("cancelled"));
+        break;
+      default:
+        result->Error("store_update_install_failed");
+    }
+  } catch (const winrt::hresult_error&) {
+    if (keys) result->Error(install ? "store_update_install_failed" : "store_update_check_failed");
+  }
+}
+
 HHOOK hook = nullptr;
 HWND key_window = nullptr;
 HWND hud_window = nullptr;
@@ -470,8 +535,10 @@ bool FlutterWindow::OnCreate() {
   keys = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "ai_voice_dictator/keys",
       &flutter::StandardMethodCodec::GetInstance());
-  keys->SetMethodCallHandler([](const auto& call, auto result) {
-    if (call.method_name() == "setRecording") {
+  keys->SetMethodCallHandler([window = GetHandle()](const auto& call, auto result) {
+    if (call.method_name() == "checkStoreUpdate" || call.method_name() == "installStoreUpdate") {
+      RunStoreUpdate(window, call.method_name() == "installStoreUpdate", std::move(result));
+    } else if (call.method_name() == "setRecording") {
       const auto* value = std::get_if<bool>(call.arguments());
       recording = value && *value;
       result->Success();

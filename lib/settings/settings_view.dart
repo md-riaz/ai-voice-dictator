@@ -5,6 +5,7 @@ import 'package:velora_ui/velora_ui.dart';
 
 import '../dictation_controller.dart';
 import '../services/desktop_service.dart' show normalizeWindowsLineEndings;
+import '../ui/store_update_alert.dart';
 import 'settings_controller.dart';
 import 'settings_store.dart';
 
@@ -14,9 +15,15 @@ part 'history_page.dart';
 part 'setup_page.dart';
 
 class SettingsView extends StatefulWidget {
-  const SettingsView({super.key, required this.controller, this.dictation});
+  const SettingsView({
+    super.key,
+    required this.controller,
+    this.dictation,
+    this.storeUpdate,
+  });
   final SettingsController controller;
   final DictationController? dictation;
+  final Future<Uri?>? storeUpdate;
   @override
   State<SettingsView> createState() => _SettingsViewState();
 }
@@ -340,6 +347,12 @@ class _SettingsViewState extends State<SettingsView> {
                               ],
                             ),
                             const SizedBox(height: 24),
+                            if (widget.storeUpdate case final storeUpdate?)
+                              StoreUpdateAlert(
+                                update: storeUpdate,
+                                canInstall: () =>
+                                    widget.dictation?.canStartStoreUpdate ?? true,
+                              ),
                             if (controller.pageError != null) ...[
                               Semantics(
                                 liveRegion: true,

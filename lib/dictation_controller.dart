@@ -44,6 +44,8 @@ class DictationController extends VeloraController {
   bool get playgroundActive =>
       settingsVisible.value && desktop.isAppForeground() && playgroundFocused;
 
+  bool get canStartStoreUpdate => !_closing && !_busy && !_listening;
+
   bool get canPaste =>
       !settingsVisible.value || !desktop.isAppForeground() || playgroundFocused;
 

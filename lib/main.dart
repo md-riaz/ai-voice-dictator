@@ -6,6 +6,7 @@ import 'package:velora_ui/velora_ui.dart' as ui;
 import 'app_module.dart';
 import 'settings/settings_view.dart';
 import 'ui/floating_hud.dart';
+import 'ui/store_update_alert.dart';
 
 const _voiceTheme = ui.VeloraThemePreset(
   name: 'AI Voice Dictator',
@@ -81,6 +82,7 @@ ThemeData buildVoiceTheme(Brightness brightness) {
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  final storeUpdate = checkStoreUpdate();
   await Velora.boot(
     config: const VeloraConfig(
       appName: 'AI Voice Dictator',
@@ -88,7 +90,7 @@ Future<void> main(List<String> args) async {
     ),
   );
   final module = await AppModule.create(launchArguments: args);
-  runApp(DictatorApp(module: module));
+  runApp(DictatorApp(module: module, storeUpdate: storeUpdate));
   if (kDebugMode ||
       !args.contains('--autostart') ||
       module.startupError != null ||
@@ -99,8 +101,9 @@ Future<void> main(List<String> args) async {
 }
 
 class DictatorApp extends StatelessWidget {
-  const DictatorApp({super.key, required this.module});
+  const DictatorApp({super.key, required this.module, required this.storeUpdate});
   final AppModule module;
+  final Future<Uri?> storeUpdate;
 
   @override
   Widget build(BuildContext context) {
@@ -116,6 +119,7 @@ class DictatorApp extends StatelessWidget {
             ? SettingsView(
                 controller: module.settingsController(),
                 dictation: controller,
+                storeUpdate: storeUpdate,
               )
             : FloatingHudOverlay(
                 state: controller.hud.value,
