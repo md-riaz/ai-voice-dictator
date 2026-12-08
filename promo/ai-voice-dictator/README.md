@@ -4,9 +4,9 @@ Generated with [ytb-edit-kit](https://github.com/Mohcen56/ytb-edit-kit) and Hype
 
 ## Deliverables
 
-- `renders/ai-voice-dictator-bn-v19.mp4` — current 1920×1080 Bengali promotional video for Facebook and YouTube
-- `renders/ai-voice-dictator-bn-thumbnail.jpg` — upload-ready custom thumbnail
+- `docs/media/ai-voice-dictator-bengali-demo.mp4` - published 1920x1080 Bengali promotional video for GitHub Pages, Facebook, and YouTube
+- `docs/media/ai-voice-dictator-bengali-demo.jpg` - published custom thumbnail and web poster
 - `renders/ai-voice-dictator-bn-contact-sheet.jpg` — visual review sheet
 - `storyboard/storyboard.jpg` — shot-by-shot storyboard
 
-Visual timing and shot choices are in `shots.py`. Narration material and rendered videos stay local and are intentionally excluded from Git.
+Visual timing, shot choices, compositions, screenshots, and storyboard assets are committed here so the video can be regenerated. Narration source files and intermediate renders stay local and are intentionally excluded from Git; the approved final video and thumbnail are published from `docs/media/`.
