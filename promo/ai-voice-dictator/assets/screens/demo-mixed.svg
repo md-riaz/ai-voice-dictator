@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <rect width="1920" height="1080" fill="#fbfaf7"/>
+  <rect x="110" y="100" width="1700" height="880" rx="42" fill="#fbfaf7"/>
+  <text x="180" y="205" fill="#5146df" font-family="Nirmala UI, sans-serif" font-size="38" font-weight="700">MIXED-LANGUAGE DICTATION</text>
+  <text x="180" y="300" fill="#77758a" font-family="Nirmala UI, sans-serif" font-size="34">আপনি যেভাবে বলবেন</text>
+  <text x="180" y="385" fill="#19172a" font-family="Nirmala UI, sans-serif" font-size="49" font-weight="600">ভাই, production server-এর database backup-টা নিয়ে</text>
+  <text x="180" y="455" fill="#19172a" font-family="Nirmala UI, sans-serif" font-size="49" font-weight="600">তারপর deployment শুরু করেন।</text>
+  <line x1="180" y1="535" x2="1740" y2="535" stroke="#dedbea" stroke-width="3"/>
+  <text x="180" y="630" fill="#77758a" font-family="Nirmala UI, sans-serif" font-size="34">লেখা যেভাবে থাকবে</text>
+  <text x="180" y="715" fill="#19172a" font-family="Nirmala UI, sans-serif" font-size="49" font-weight="600">বাংলা থাকে বাংলায়—technical terms থাকে</text>
+  <text x="180" y="785" fill="#5146df" font-family="Nirmala UI, sans-serif" font-size="49" font-weight="700">production server · database backup · deployment</text>
+  <text x="180" y="900" fill="#8b8999" font-family="Nirmala UI, sans-serif" font-size="27">ফলাফল microphone, pronunciation এবং Gemini model-এর ওপর নির্ভরশীল।</text>
+</svg>

@@ -33,6 +33,17 @@ migrate_working_dir/
 /build/
 /coverage/
 
+# Local promotional-video inputs and render artifacts
+/.lean-ctx/
+/ElevenLabs_*.mp3
+/tmp-error-crop.png
+/promo/ai-voice-dictator/audio/
+/promo/ai-voice-dictator/renders/
+/promo/ai-voice-dictator/.hyperframes/
+/promo/ai-voice-dictator/__pycache__/
+/promo/ai-voice-dictator/project/.hyperframes/
+/promo/ai-voice-dictator/project/assets/voice_tight.wav
+
 # Symbolication related
 app.*.symbols
 

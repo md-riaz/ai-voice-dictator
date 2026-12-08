@@ -1,0 +1,135 @@
+[
+ {
+  "k": 0,
+  "t": 0.1,
+  "e": 4.1,
+  "kind": "words",
+  "at": "\u09ae\u09c1\u0996\u09c7 \u09ac\u09b2\u09a4\u09c7 10 second"
+ },
+ {
+  "k": 1,
+  "t": 4.1,
+  "e": 14.33,
+  "kind": "screen",
+  "at": "\u09aa\u09b0\u09bf\u099a\u09bf\u09a4 \u09b9\u09cb\u09a8 AI Voice Dictator-\u098f\u09b0"
+ },
+ {
+  "k": 2,
+  "t": 14.33,
+  "e": 18.08,
+  "kind": "screen",
+  "at": "\u09ac\u09be\u0982\u09b2\u09be\u09af\u09bc \u09ac\u09b2\u09c1\u09a8 English-\u098f \u09ac\u09b2\u09c1\u09a8"
+ },
+ {
+  "k": 3,
+  "t": 18.08,
+  "e": 29.7,
+  "kind": "screen",
+  "at": "\u09ad\u09be\u0987 production server-\u098f\u09b0 database"
+ },
+ {
+  "k": 4,
+  "t": 29.7,
+  "e": 34.74,
+  "kind": "screen",
+  "at": "\u0986\u099c\u0995\u09c7 \u09a4\u09bf\u09a8\u099f\u09be \u0995\u09be\u099c"
+ },
+ {
+  "k": 5,
+  "t": 34.74,
+  "e": 44.73,
+  "kind": "screen",
+  "at": "Live mode off \u09a5\u09be\u0995\u09b2\u09c7"
+ },
+ {
+  "k": 6,
+  "t": 44.73,
+  "e": 48.43,
+  "kind": "screen",
+  "at": "\u09a6\u09cd\u09b0\u09c1\u09a4 reply AI prompt"
+ },
+ {
+  "k": 7,
+  "t": 48.43,
+  "e": 53.23,
+  "kind": "screen",
+  "at": "Live mode \u099a\u09be\u09b2\u09c1 \u0995\u09b0\u09c1\u09a8"
+ },
+ {
+  "k": 8,
+  "t": 53.23,
+  "e": 60.43,
+  "kind": "screen",
+  "at": "Email report documentation"
+ },
+ {
+  "k": 9,
+  "t": 60.43,
+  "e": 64.94,
+  "kind": "words",
+  "at": "\u09a6\u09cd\u09b0\u09c1\u09a4 \u09b2\u09bf\u0996\u09a4\u09c7 \u099a\u09be\u09a8"
+ },
+ {
+  "k": 10,
+  "t": 64.94,
+  "e": 72.79,
+  "kind": "screen",
+  "at": "\u0987\u0982\u09b0\u09c7\u099c\u09bf\u09a4\u09c7 email \u09b2\u09bf\u0996\u09a4\u09c7 \u09b8\u09ae\u09b8\u09cd\u09af\u09be"
+ },
+ {
+  "k": 11,
+  "t": 72.79,
+  "e": 80.57,
+  "kind": "screen",
+  "at": "\u09af\u09c7 Windows app \u09ac\u09be text"
+ },
+ {
+  "k": 12,
+  "t": 80.57,
+  "e": 86.08,
+  "kind": "words",
+  "at": "\u098f\u0987 \u0985\u09cd\u09af\u09be\u09aa \u09ac\u09cd\u09af\u09ac\u09b9\u09be\u09b0\u09c7\u09b0 \u099c\u09a8\u09cd\u09af"
+ },
+ {
+  "k": 13,
+  "t": 86.08,
+  "e": 88.74,
+  "kind": "screen",
+  "at": "\u09ac\u09cd\u09af\u09ac\u09b9\u09be\u09b0 \u0995\u09b0\u09c1\u09a8 \u09a8\u09bf\u099c\u09c7\u09b0 Gemini API key"
+ },
+ {
+  "k": 14,
+  "t": 88.74,
+  "e": 96.84,
+  "kind": "screen",
+  "at": "\u0986\u09ae\u09be\u09a6\u09c7\u09b0 \u0995\u09cb\u09a8\u09cb middleman application server \u09a8\u09c7\u0987"
+ },
+ {
+  "k": 15,
+  "t": 96.84,
+  "e": 106.33,
+  "kind": "screen",
+  "at": "\u0986\u09aa\u09a8\u09be\u09b0 API key settings"
+ },
+ {
+  "k": 16,
+  "t": 106.33,
+  "e": 113.15,
+  "kind": "words",
+  "at": "Gemini quota model availability"
+ },
+ {
+  "k": 17,
+  "t": 113.15,
+  "e": 117.28,
+  "kind": "words",
+  "at": "AI Voice Dictator"
+ },
+ {
+  "k": 18,
+  "t": 117.28,
+  "e": 119.83,
+  "kind": "words",
+  "at": "Windows-\u098f\u09b0 \u099c\u09a8\u09cd\u09af \u0986\u099c\u0987 \u09a1\u09be\u0989\u09a8\u09b2\u09cb\u09a1 \u0995\u09b0\u09c1\u09a8"
+ }
+]

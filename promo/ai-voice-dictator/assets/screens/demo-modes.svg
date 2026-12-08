@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <rect width="1920" height="1080" fill="#fbfaf7"/>
+  <text x="960" y="145" text-anchor="middle" fill="#19172a" font-family="Nirmala UI, sans-serif" font-size="62" font-weight="700">দ্রুত লিখবেন, নাকি আরও গোছানো?</text>
+  <rect x="120" y="230" width="790" height="720" rx="38" fill="#5146df"/>
+  <text x="200" y="345" fill="#ffffff" font-family="Nirmala UI, sans-serif" font-size="58" font-weight="700">LIVE MODE</text>
+  <text x="200" y="420" fill="#ddd9ff" font-family="Nirmala UI, sans-serif" font-size="32">কথার সাথে confirmed phrase</text>
+  <text x="200" y="545" fill="#ffffff" font-family="Nirmala UI, sans-serif" font-size="42">✓ Quick reply</text>
+  <text x="200" y="625" fill="#ffffff" font-family="Nirmala UI, sans-serif" font-size="42">✓ AI prompt</text>
+  <text x="200" y="705" fill="#ffffff" font-family="Nirmala UI, sans-serif" font-size="42">✓ Chat</text>
+  <text x="200" y="785" fill="#ffffff" font-family="Nirmala UI, sans-serif" font-size="42">✓ Notes</text>
+  <rect x="1010" y="230" width="790" height="720" rx="38" fill="#fbfaf7"/>
+  <text x="1090" y="345" fill="#19172a" font-family="Nirmala UI, sans-serif" font-size="58" font-weight="700">REGULAR MODE</text>
+  <text x="1090" y="420" fill="#77758a" font-family="Nirmala UI, sans-serif" font-size="32">পুরো context নিয়ে polished output</text>
+  <text x="1090" y="545" fill="#19172a" font-family="Nirmala UI, sans-serif" font-size="42">✓ Email</text>
+  <text x="1090" y="625" fill="#19172a" font-family="Nirmala UI, sans-serif" font-size="42">✓ Report</text>
+  <text x="1090" y="705" fill="#19172a" font-family="Nirmala UI, sans-serif" font-size="42">✓ Documentation</text>
+  <text x="1090" y="785" fill="#19172a" font-family="Nirmala UI, sans-serif" font-size="42">✓ Task list</text>
+</svg>
