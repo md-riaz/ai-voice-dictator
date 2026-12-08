@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:ai_voice_dictator/settings/settings_store.dart';
@@ -420,6 +421,19 @@ void main() {
     expect(store.model(), SettingsStore.defaultModel);
     await expectLater(store.history(), throwsStateError);
     expect(await file.readAsString(), 'not a database');
+    await store.close();
+  });
+  test('retries a transient history database open failure', () async {
+    SharedPreferences.setMockInitialValues({});
+    final dir = await Directory.systemTemp.createTemp('history_retry_');
+    addTearDown(() => dir.delete(recursive: true));
+    final path = '${dir.path}/history.sqlite';
+    await Directory(path).create();
+    Timer(const Duration(milliseconds: 25), () => Directory(path).deleteSync());
+    final store = SettingsStore();
+    await store.initialize(databasePath: path);
+    await store.addHistory('recovered', const Duration(seconds: 1));
+    expect((await store.history()).single.text, 'recovered');
     await store.close();
   });
   test(

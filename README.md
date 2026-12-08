@@ -10,13 +10,29 @@ The workspace includes a playground for dictation and shortcut settings.
 
 ![Workspace with the dictation playground and shortcut settings.](docs/images/workspace.png)
 
-The statistics screen shows dictation activity and audio duration coverage.
+The statistics screen shows dictation activity, typing-time savings, speaking pace, and audio duration coverage.
 
 ![Dictation statistics with activity and productivity insights.](docs/images/stats.png)
+
+The detailed view breaks down daily volume and explains how the productivity estimates are calculated.
+
+![Daily dictation chart and productivity insights.](docs/images/stats-details.png)
+
+History stays on the device and shows transcript, recording length, processing timing, and whether Live or Batch handled the request.
+
+![Local dictation history with timing details.](docs/images/history.png)
 
 Setup manages the Gemini connection, model, and microphone. Under **Language**, leave **Transcription language** on **Auto** to preserve mixed-language dictation in both Batch and Live, or choose a preferred language. Batch instructs Gemini to transcribe only that language; Live uses it as a recognition hint, not a hard filter. The translation shortcut uses its own target language.
 
 ![Setup screen showing the Gemini connection and model settings.](docs/images/setup.png)
+
+Language and microphone controls let you preserve mixed-language speech, choose a translation target, select an input device, and test its level.
+
+![Language, translation target, and microphone settings.](docs/images/setup-language.png)
+
+Live transcription previews speech in the HUD and types confirmed phrases. Advanced settings also let you override or reset the Live model ID without waiting for a new app release.
+
+![Live transcription and advanced Live model settings.](docs/images/setup-live.png)
 
 You can also dictate in other applications with the global shortcuts while a small floating overlay shows recording and processing progress. The completed transcript is copied to the clipboard and saved in local history.
 

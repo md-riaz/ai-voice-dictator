@@ -148,7 +148,10 @@ class SettingsStore {
   Database get _historyDatabase =>
       _database ?? (throw StateError('History storage is unavailable.'));
 
-  Future<void> initialize({String? databasePath}) async {
+  Future<void> initialize({String? databasePath}) =>
+      _initialize(databasePath, true);
+
+  Future<void> _initialize(String? databasePath, bool retry) async {
     _prefs = await SharedPreferences.getInstance();
     final retention = _prefs.getInt('history_retention_days') ?? 0;
     _savedHistoryRetention = [0, 30, 90, 365].contains(retention)
@@ -230,6 +233,10 @@ class SettingsStore {
     } catch (_) {
       // Preserve an inaccessible database; dictation can continue without history.
       _database = null;
+      if (retry) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await _initialize(path, false);
+      }
     }
   }
 

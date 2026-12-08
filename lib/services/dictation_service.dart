@@ -323,7 +323,19 @@ class DictationService {
       _checkCancelled(generation);
       await _checkPasswordField();
       _checkCancelled(generation);
-      DictationGuardrails.validateAudio(recording.file, recording.durationMs);
+      final recordingAvailable = await recording.file.exists();
+      final liveText = live?.text.trim() ?? '';
+      if (!recordingAvailable && liveText.isEmpty) {
+        throw const DictationException(
+          'audio_missing',
+          'The recording became unavailable. Please try again.',
+        );
+      }
+      if (recordingAvailable) {
+        DictationGuardrails.validateAudio(recording.file, recording.durationMs);
+      } else {
+        audit('recording unavailable; using live text');
+      }
       if (live != null && !live.transport.failed && live.text.trim().isEmpty) {
         audit('live silent');
         throw const DictationException(
@@ -332,8 +344,15 @@ class DictationService {
         );
       }
       final liveComplete =
-          live != null && !live.transport.failed && live.text.trim().isNotEmpty;
-      audit(liveComplete ? 'live complete' : 'full recovery needed');
+          live != null && !live.transport.failed && liveText.isNotEmpty;
+      final liveTextAvailable = liveComplete || !recordingAvailable;
+      audit(
+        liveComplete
+            ? 'live complete'
+            : liveTextAvailable
+            ? 'live text recovery'
+            : 'full recovery needed',
+      );
       Duration? submittedAudio;
       final mode = _translate
           ? DictationLanguageMode.translate
@@ -351,12 +370,11 @@ class DictationService {
       );
       _gemini = service;
       Duration? geminiRequest;
-      var text = '';
-      var needsBatch = !liveComplete;
+      var text = liveTextAvailable ? liveText : '';
+      var needsBatch = !liveTextAvailable;
       var requestLimit = geminiMaxRequests;
       final target = settings.targetLanguage();
-      if (liveComplete) {
-        text = live.text.trim();
+      if (liveTextAvailable) {
         if (_translate) {
           final requestClock = Stopwatch()..start();
           onLivePreview?.call('Translating…');
@@ -374,7 +392,7 @@ class DictationService {
             if (error is DictationException && error.code == 'quota_exceeded') {
               rethrow;
             }
-            needsBatch = true;
+            needsBatch = recordingAvailable;
             audit('live text processing failed (${error.runtimeType})');
           }
           geminiRequest = requestClock.elapsed;

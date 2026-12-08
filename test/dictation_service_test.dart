@@ -289,6 +289,64 @@ void main() {
       ),
     );
   });
+  test('uses confirmed live text when the recording disappears', () async {
+    final dir = await Directory.systemTemp.createTemp('dictation_test');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/missing.wav');
+    final settings = FakeSettings();
+    var audioRequests = 0;
+    final service = DictationService(
+      settings,
+      FakeAudio(file),
+      FakeDesktop(settings.events),
+      createLiveTransport: (_) => FakeLiveTransport(['Hello'], failed: true),
+      transcribe: (_, _, _, _, _, _, _) async {
+        audioRequests++;
+        return 'from audio';
+      },
+    )..onLivePreview = (_) {};
+    await service.start();
+    await expectLater(
+      service.finish(),
+      throwsA(
+        isA<DictationException>().having(
+          (error) => error.code,
+          'code',
+          'live_delivery_fallback',
+        ),
+      ),
+    );
+    expect(audioRequests, 0);
+    expect(settings.events, ['type:Hello', 'copy:Hello', 'history:Hello']);
+  });
+  test(
+    'reports a safe error when the recording disappears without text',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('dictation_test');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/missing.wav');
+      final settings = FakeSettings();
+      final service = DictationService(
+        settings,
+        FakeAudio(file),
+        FakeDesktop(settings.events),
+      );
+      await service.start();
+      await expectLater(
+        service.finish(),
+        throwsA(
+          isA<DictationException>()
+              .having((error) => error.code, 'code', 'audio_missing')
+              .having(
+                (error) => error.message,
+                'message',
+                isNot(contains(file.path)),
+              ),
+        ),
+      );
+      expect(settings.events, isEmpty);
+    },
+  );
   test('keeps transcript in history when playground focus is lost', () async {
     final dir = await Directory.systemTemp.createTemp('dictation_test');
     addTearDown(() => dir.delete(recursive: true));
