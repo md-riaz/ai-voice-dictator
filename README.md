@@ -54,7 +54,7 @@ You can also dictate in other applications with the global shortcuts while a sma
 
 Get the Windows x64 setup executable from [Releases](https://github.com/md-riaz/ai-voice-dictator/releases).
 
-The Microsoft Store edition checks for updates at startup. You can dismiss the alert, choose **Update now** to ask the Store to install the update, or choose **Open Microsoft Store** to update from the listing. The app does not install updates automatically or change your Store settings. The Store may close the app to finish an update.
+The Microsoft Store edition checks for updates at startup. You can choose **Later**, **Update** to ask the Store to install the update, or **Open Store** to update from the listing. The app does not install updates automatically or change your Store settings. The Store may close the app to finish an update.
 
 ## Build
 

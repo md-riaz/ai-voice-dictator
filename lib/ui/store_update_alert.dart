@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:velora_ui/velora_ui.dart';
 
 const _storeChannel = MethodChannel('ai_voice_dictator/keys');
+bool _updateDismissedForSession = false;
 
 Future<Uri?> checkStoreUpdate() async {
   try {
@@ -35,8 +35,7 @@ class StoreUpdateAlert extends StatefulWidget {
 }
 
 class _StoreUpdateAlertState extends State<StoreUpdateAlert> {
-  bool _dismissed = false;
-  bool _installing = false;
+  bool _dialogScheduled = false;
 
   void _showMessage(String message) {
     ScaffoldMessenger.of(context)
@@ -54,31 +53,109 @@ class _StoreUpdateAlertState extends State<StoreUpdateAlert> {
     if (mounted) _showMessage('Could not open Microsoft Store.');
   }
 
-  Future<void> _install(Uri listing) async {
-    if (_installing) return;
+  Future<bool> _install(Uri listing) async {
     if (widget.canInstall?.call() == false) {
       _showMessage('Finish dictation before starting the update.');
-      return;
+      return false;
     }
-    setState(() => _installing = true);
     try {
       final outcome = await _storeChannel.invokeMethod<String>(
         'installStoreUpdate',
       );
-      if (!mounted) return;
       if (outcome == null) {
         await _openStore(listing);
-      } else if (outcome == 'completed') {
-        setState(() => _dismissed = true);
+        return false;
       }
+      return outcome == 'completed';
     } on PlatformException catch (error) {
       debugPrint('Microsoft Store update failed: ${error.code}');
       if (mounted) {
         _showMessage('Could not install the update. Try Open Microsoft Store.');
       }
-    } finally {
-      if (mounted) setState(() => _installing = false);
+      return false;
     }
+  }
+
+  void _scheduleDialog(Uri listing) {
+    if (_dialogScheduled) return;
+    _dialogScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (mounted) await _showUpdateDialog(listing);
+    });
+  }
+
+  Future<void> _showUpdateDialog(Uri listing) async {
+    var installing = false;
+    final dismissed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => PopScope(
+          canPop: !installing,
+          child: AlertDialog(
+            insetPadding: const EdgeInsets.all(24),
+            title: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    Icons.system_update_alt_rounded,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 16),
+                const Expanded(child: Text('Update available')),
+              ],
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: const Text(
+                'A new version of AI Voice Dictator is available in Microsoft Store. Update now to get the latest improvements and fixes.',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: installing
+                    ? null
+                    : () => Navigator.of(dialogContext).pop(true),
+                child: const Text('Later'),
+              ),
+              OutlinedButton(
+                onPressed: installing ? null : () => _openStore(listing),
+                child: const Text('Open Store'),
+              ),
+              FilledButton.icon(
+                onPressed: installing
+                    ? null
+                    : () async {
+                        setDialogState(() => installing = true);
+                        final completed = await _install(listing);
+                        if (!dialogContext.mounted) return;
+                        if (completed) {
+                          Navigator.of(dialogContext).pop(true);
+                        } else {
+                          setDialogState(() => installing = false);
+                        }
+                      },
+                icon: installing
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.download_rounded, size: 18),
+                label: Text(installing ? 'Updating...' : 'Update'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (dismissed == true) _updateDismissedForSession = true;
   }
 
   @override
@@ -86,38 +163,10 @@ class _StoreUpdateAlertState extends State<StoreUpdateAlert> {
     future: widget.update,
     builder: (context, snapshot) {
       final listing = snapshot.data;
-      if (listing == null || _dismissed) return const SizedBox.shrink();
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Semantics(
-              liveRegion: true,
-              child: VeloraAlert(
-                message: 'An update is available in Microsoft Store.',
-                status: VeloraStatus.info,
-                onClose: _installing
-                    ? null
-                    : () => setState(() => _dismissed = true),
-              ),
-            ),
-            Wrap(
-              spacing: 8,
-              children: [
-                FilledButton(
-                  onPressed: _installing ? null : () => _install(listing),
-                  child: Text(_installing ? 'Updating…' : 'Update now'),
-                ),
-                TextButton(
-                  onPressed: _installing ? null : () => _openStore(listing),
-                  child: const Text('Open Microsoft Store'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      );
+      if (listing != null && !_updateDismissedForSession) {
+        _scheduleDialog(listing);
+      }
+      return const SizedBox.shrink();
     },
   );
 }

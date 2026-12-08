@@ -39,12 +39,10 @@ void main() {
       (await update).toString(),
       'ms-windows-store://pdp/?PFN=AlphaNet.AIVoiceDictator_example',
     );
-    expect(
-      find.text('An update is available in Microsoft Store.'),
-      findsOneWidget,
-    );
-    expect(find.text('Open Microsoft Store'), findsOneWidget);
-    final updateButton = find.text('Update now');
+    expect(find.text('Update available'), findsOneWidget);
+    expect(find.text('Later'), findsOneWidget);
+    expect(find.text('Open Store'), findsOneWidget);
+    final updateButton = find.text('Update');
     expect(installCalls, 0);
     await tester.tap(updateButton);
     await tester.pumpAndSettle();
@@ -81,7 +79,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Open Microsoft Store'), findsNothing);
+        expect(find.text('Open Store'), findsNothing);
       },
     );
   }
