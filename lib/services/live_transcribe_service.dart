@@ -55,6 +55,7 @@ class LiveTranscribeService {
   bool _retried = false;
   bool _failed = false;
   bool _quotaExceeded = false;
+  bool _hasFinalTranscript = false;
 
   Stream<String> get interim => _interim.stream;
   Stream<String> get finalSegment => _final.stream;
@@ -265,6 +266,14 @@ class LiveTranscribeService {
               ? 'freshFinalText'
               : 'generationComplete'}',
         );
+        if (_ending &&
+            manualActivity &&
+            !connection.interimPending &&
+            !connection.hasDrainTranscript &&
+            _hasFinalTranscript) {
+          onAudit?.call('finish accepted empty trailing activity');
+          return true;
+        }
         return false;
       },
     );
@@ -455,7 +464,10 @@ class LiveTranscribeService {
             connection.finalEndSeconds = seconds;
           }
         }
-        if (!failed && text.trim().isNotEmpty) _final.add(text);
+        if (!failed && text.trim().isNotEmpty) {
+          _hasFinalTranscript = true;
+          _final.add(text);
+        }
       }
       if (content['generationComplete'] == true &&
           connection.drained?.isCompleted == false) {

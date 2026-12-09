@@ -19,7 +19,7 @@ void main() {
       final store = SettingsStore();
       await store.initialize(databasePath: '${directory.path}/history.sqlite');
       addTearDown(store.close);
-      expect(store.streamPreview(), saved ?? true);
+      expect(store.streamPreview(), saved ?? false);
       expect(store.restoreClipboard(), saved ?? false);
     });
   }
@@ -434,6 +434,19 @@ void main() {
     await store.initialize(databasePath: path);
     await store.addHistory('recovered', const Duration(seconds: 1));
     expect((await store.history()).single.text, 'recovered');
+    await store.close();
+  });
+  test('reopens history after startup retries were exhausted', () async {
+    SharedPreferences.setMockInitialValues({});
+    final dir = await Directory.systemTemp.createTemp('history_reopen_');
+    addTearDown(() => dir.delete(recursive: true));
+    final path = '${dir.path}/history.sqlite';
+    await Directory(path).create();
+    final store = SettingsStore();
+    await store.initialize(databasePath: path);
+    await Directory(path).delete();
+    await store.addHistory('recovered later', const Duration(seconds: 1));
+    expect((await store.history()).single.text, 'recovered later');
     await store.close();
   });
   test(

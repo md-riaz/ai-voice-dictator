@@ -151,13 +151,25 @@ extension _HistoryPage on _SettingsViewState {
                                       'Detailed timing is unavailable for this entry.',
                                     )
                                   else
-                                    for (final event in entry.technicalDetails)
-                                      Padding(
-                                        padding: const EdgeInsets.only(
-                                          bottom: 6,
+                                    ..._buildTechnicalDetails(
+                                      entry.technicalDetails,
+                                      theme,
+                                      colors,
+                                    ),
+                                  if (entry.technicalDetails.isNotEmpty)
+                                    ExpansionTile(
+                                      tilePadding: EdgeInsets.zero,
+                                      title: const Text('Raw diagnostics'),
+                                      children: [
+                                        Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: SelectableText(
+                                            entry.technicalDetails.join('\n'),
+                                            style: theme.textTheme.bodySmall,
+                                          ),
                                         ),
-                                        child: SelectableText(event),
-                                      ),
+                                      ],
+                                    ),
                                 ],
                               ),
                             ),
@@ -239,4 +251,184 @@ extension _HistoryPage on _SettingsViewState {
 
   String _formatAudioMetric(Duration d) =>
       '${(d.inMicroseconds / 1000000).toStringAsFixed(2)}s';
+
+  List<Widget> _buildTechnicalDetails(
+    List<String> details,
+    ThemeData theme,
+    ColorScheme colors,
+  ) {
+    final widgets = <Widget>[];
+    String? phase;
+    for (final raw in details) {
+      final event = _TechnicalEvent.parse(raw);
+      if (event.phase != phase) {
+        phase = event.phase;
+        widgets.add(
+          Padding(
+            padding: EdgeInsets.only(top: widgets.isEmpty ? 0 : 12, bottom: 6),
+            child: Text(
+              phase,
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: colors.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        );
+      }
+      widgets.add(
+        Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: colors.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: SelectableText(
+                      event.title,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (event.time != null) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      event.time!,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (event.values.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final value in event.values)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: SelectableText(
+                          value,
+                          style: theme.textTheme.labelMedium,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    return widgets;
+  }
+}
+
+class _TechnicalEvent {
+  const _TechnicalEvent(this.phase, this.title, this.time, this.values);
+
+  final String phase;
+  final String title;
+  final String? time;
+  final List<String> values;
+
+  factory _TechnicalEvent.parse(String raw) {
+    var phase = 'Processing';
+    var message = raw;
+    String? time;
+    final live = RegExp(r'^Live \+(\d+)ms (.*)$').firstMatch(raw);
+    if (live != null) {
+      phase = 'Live transcription';
+      time = _formatMilliseconds(int.parse(live.group(1)!));
+      message = live.group(2)!;
+    } else {
+      for (final prefix in const {
+        'Recording: ': 'Recording',
+        'After stop: ': 'After recording',
+        'Gemini full: ': 'Gemini request',
+      }.entries) {
+        if (message.startsWith(prefix.key)) {
+          phase = prefix.value;
+          message = message.substring(prefix.key.length);
+          break;
+        }
+      }
+      final trailingTime = RegExp(r'^(.*) (\d+)ms$').firstMatch(message);
+      if (trailingTime != null) {
+        message = trailingTime.group(1)!;
+        time = _formatMilliseconds(int.parse(trailingTime.group(2)!));
+      }
+    }
+    if (raw == 'Session started') {
+      return const _TechnicalEvent('Session', 'Started', null, []);
+    }
+    final parts = message.split(' ');
+    final valueStart = parts.indexWhere((part) => part.contains('='));
+    final titleParts = valueStart < 0 ? parts : parts.take(valueStart);
+    final values = valueStart < 0
+        ? const <String>[]
+        : parts.skip(valueStart).map(_formatTechnicalValue).toList();
+    return _TechnicalEvent(
+      phase,
+      _humanize(titleParts.join(' ')),
+      time,
+      values,
+    );
+  }
+
+  static String _formatMilliseconds(int milliseconds) => milliseconds < 1000
+      ? '$milliseconds ms'
+      : '${(milliseconds / 1000).toStringAsFixed(2)} s';
+
+  static String _formatTechnicalValue(String value) {
+    final separator = value.indexOf('=');
+    if (separator < 0) return _humanize(value);
+    var key = value.substring(0, separator);
+    var content = value.substring(separator + 1);
+    if (key.endsWith('Ms')) {
+      key = key.substring(0, key.length - 2);
+      content = '$content ms';
+    } else if (key.endsWith('Seconds')) {
+      key = key.substring(0, key.length - 7);
+      content = '$content s';
+    }
+    content = switch (content) {
+      'true' => 'Yes',
+      'false' => 'No',
+      'null' => 'Not available',
+      _ => _humanize(content),
+    };
+    return '${_humanize(key)}: $content';
+  }
+
+  static String _humanize(String value) {
+    final spaced = value
+        .replaceAll('SendInput', 'Send input')
+        .replaceAllMapped(
+          RegExp(r'([a-z0-9])([A-Z])'),
+          (match) => '${match.group(1)} ${match.group(2)}',
+        )
+        .replaceAll('_', ' ');
+    if (spaced.isEmpty) return spaced;
+    return '${spaced[0].toUpperCase()}${spaced.substring(1)}';
+  }
 }

@@ -12,6 +12,7 @@
 #include <shobjidl_core.h>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Security.Authorization.AppCapabilityAccess.h>
 #include <winrt/Windows.Services.Store.h>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -78,6 +79,19 @@ winrt::fire_and_forget RunStoreUpdate(
   }
 }
 
+winrt::fire_and_forget RequestMicrophonePermission(
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  try {
+    using namespace winrt::Windows::Security::Authorization::AppCapabilityAccess;
+    const auto status = co_await AppCapability::Create(L"microphone").RequestAccessAsync();
+    if (keys) {
+      result->Success(flutter::EncodableValue(status == AppCapabilityAccessStatus::Allowed));
+    }
+  } catch (const winrt::hresult_error&) {
+    if (keys) result->Error("microphone_permission_failed");
+  }
+}
+
 HHOOK hook = nullptr;
 HWND key_window = nullptr;
 HWND hud_window = nullptr;
@@ -96,6 +110,8 @@ unsigned translation_chord = kCtrl | kWin | kAlt;
 unsigned hands_free_chord = kCtrl | kWin | kSpace;
 unsigned hands_free_key = VK_SPACE;
 unsigned previous_keys = 0;
+unsigned consumed_chord = 0;
+bool physical_keys[256]{};
 bool hold_started = false, translating = false, chord_used = false, recording = false;
 bool swallowed_key = false;
 constexpr UINT_PTR kHoldTimer = 102;
@@ -105,19 +121,28 @@ DWORD paste_clipboard_sequence = 0;
 bool clipboard_was_empty = false;
 
 constexpr bool MatchesChord(unsigned pressed, unsigned chord) { return pressed == chord; }
+constexpr bool ConsumesKey(unsigned chord, unsigned key) { return (chord & key) != 0; }
 static_assert(MatchesChord(kCtrl | kWin, kCtrl | kWin));
 static_assert(!MatchesChord(kCtrl, kCtrl | kWin));
 static_assert(!MatchesChord(kSpace, kCtrl | kWin | kSpace));
 static_assert(!MatchesChord(kCtrl | kWin | kAlt, kCtrl | kWin));
+static_assert(ConsumesKey(kCtrl | kWin, kCtrl));
+static_assert(!ConsumesKey(kCtrl | kWin, kAlt));
 
 unsigned PhysicalKeys() {
   unsigned pressed = 0;
-  if (GetAsyncKeyState(VK_CONTROL) & 0x8000) pressed |= kCtrl;
-  if ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) pressed |= kWin;
-  if (GetAsyncKeyState(VK_MENU) & 0x8000) pressed |= kAlt;
-  if (GetAsyncKeyState(VK_SHIFT) & 0x8000) pressed |= kShift;
-  if (GetAsyncKeyState(hands_free_key) & 0x8000) pressed |= kSpace;
+  if (physical_keys[VK_CONTROL] || physical_keys[VK_LCONTROL] || physical_keys[VK_RCONTROL]) pressed |= kCtrl;
+  if (physical_keys[VK_LWIN] || physical_keys[VK_RWIN]) pressed |= kWin;
+  if (physical_keys[VK_MENU] || physical_keys[VK_LMENU] || physical_keys[VK_RMENU]) pressed |= kAlt;
+  if (physical_keys[VK_SHIFT] || physical_keys[VK_LSHIFT] || physical_keys[VK_RSHIFT]) pressed |= kShift;
+  if (physical_keys[hands_free_key]) pressed |= kSpace;
   return pressed;
+}
+
+void SyncPhysicalKeys() {
+  for (unsigned key = 0; key < 256; key++) {
+    physical_keys[key] = (GetAsyncKeyState(key) & 0x8000) != 0;
+  }
 }
 
 unsigned ModifierForKey(DWORD key) {
@@ -129,18 +154,25 @@ unsigned ModifierForKey(DWORD key) {
   return 0;
 }
 
-unsigned OtherSideKey(DWORD key) {
-  switch (key) {
-    case VK_LCONTROL: return VK_RCONTROL;
-    case VK_RCONTROL: return VK_LCONTROL;
-    case VK_LWIN: return VK_RWIN;
-    case VK_RWIN: return VK_LWIN;
-    case VK_LMENU: return VK_RMENU;
-    case VK_RMENU: return VK_LMENU;
-    case VK_LSHIFT: return VK_RSHIFT;
-    case VK_RSHIFT: return VK_LSHIFT;
-    default: return 0;
-  }
+void ReleaseChordForTarget(unsigned chord) {
+  INPUT inputs[8]{};
+  UINT count = 0;
+  auto release = [&](unsigned bit, int left, int right) {
+    if (!(chord & bit)) return;
+    for (const auto key : {left, right}) {
+      if (GetAsyncKeyState(key) & 0x8000) {
+        inputs[count].type = INPUT_KEYBOARD;
+        inputs[count].ki.wVk = static_cast<WORD>(key);
+        inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
+        count++;
+      }
+    }
+  };
+  release(kCtrl, VK_LCONTROL, VK_RCONTROL);
+  release(kWin, VK_LWIN, VK_RWIN);
+  release(kAlt, VK_LMENU, VK_RMENU);
+  release(kShift, VK_LSHIFT, VK_RSHIFT);
+  if (count) SendInput(count, inputs, sizeof(INPUT));
 }
 
 bool ParseChord(const std::string& value, unsigned* result) {
@@ -443,6 +475,7 @@ LRESULT CALLBACK KeyboardHook(int code, WPARAM message, LPARAM data) {
   const bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
   if (!down && !up) return CallNextHookEx(hook, code, message, data);
   const auto key = event->vkCode;
+  if (key < 256) physical_keys[key] = down;
   if (key == VK_ESCAPE && down &&
       (recording || (hud_preparing && hud_window && IsWindowVisible(hud_window)))) {
     KillTimer(key_window, kHoldTimer);
@@ -460,14 +493,9 @@ LRESULT CALLBACK KeyboardHook(int code, WPARAM message, LPARAM data) {
     return CallNextHookEx(hook, code, message, data);
   }
   unsigned current = PhysicalKeys();
-  if (down) {
-    current |= bit;
-  } else {
-    const unsigned other = OtherSideKey(key);
-    if (!other || !(GetAsyncKeyState(other) & 0x8000)) current &= ~bit;
-  }
   const bool changed = current != previous_keys;
   previous_keys = current;
+  const bool consume_event = ConsumesKey(consumed_chord, bit);
 
   if (up && key == hands_free_key && swallowed_key) {
     swallowed_key = false;
@@ -484,6 +512,8 @@ LRESULT CALLBACK KeyboardHook(int code, WPARAM message, LPARAM data) {
   if (!MatchesChord(current, hold_chord)) KillTimer(key_window, kHoldTimer);
   if (down && changed && !chord_used && MatchesChord(current, hands_free_chord)) {
     KillTimer(key_window, kHoldTimer);
+    consumed_chord = hold_chord;
+    ReleaseChordForTarget(consumed_chord);
     Emit("handsFree");
     hold_started = false;
     translating = false;
@@ -491,14 +521,23 @@ LRESULT CALLBACK KeyboardHook(int code, WPARAM message, LPARAM data) {
     if (key == hands_free_key) { swallowed_key = true; return 1; }
   } else if (down && changed && !chord_used && MatchesChord(current, translation_chord)) {
     KillTimer(key_window, kHoldTimer);
+    consumed_chord = translation_chord;
+    ReleaseChordForTarget(consumed_chord);
     Emit(hold_started ? "switchTranslation" : "translationStart");
     hold_started = true;
     translating = true;
   } else if (down && changed && !hold_started && !chord_used && MatchesChord(current, hold_chord)) {
-    SetTimer(key_window, kHoldTimer, 180, nullptr);
+    consumed_chord = hold_chord;
+    ReleaseChordForTarget(consumed_chord);
+    hold_started = true;
+    translating = false;
+    Emit("holdStart");
   }
   if ((current & hold_chord) == 0) chord_used = false;
-  return CallNextHookEx(hook, code, message, data);
+  const bool chord_released = consumed_chord && (current & consumed_chord) == 0;
+  const bool should_consume = consume_event || ConsumesKey(consumed_chord, bit);
+  if (chord_released) consumed_chord = 0;
+  return should_consume ? 1 : CallNextHookEx(hook, code, message, data);
 }
 }
 
@@ -536,7 +575,9 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger(), "ai_voice_dictator/keys",
       &flutter::StandardMethodCodec::GetInstance());
   keys->SetMethodCallHandler([window = GetHandle()](const auto& call, auto result) {
-    if (call.method_name() == "checkStoreUpdate" || call.method_name() == "installStoreUpdate") {
+    if (call.method_name() == "requestMicrophonePermission") {
+      RequestMicrophonePermission(std::move(result));
+    } else if (call.method_name() == "checkStoreUpdate" || call.method_name() == "installStoreUpdate") {
       RunStoreUpdate(window, call.method_name() == "installStoreUpdate", std::move(result));
     } else if (call.method_name() == "setRecording") {
       const auto* value = std::get_if<bool>(call.arguments());
@@ -570,7 +611,7 @@ bool FlutterWindow::OnCreate() {
           }
         }
       }
-      if (recording || swallowed_key || !read("hold", &hold) || !read("translation", &translation) ||
+      if (recording || swallowed_key || consumed_chord || !read("hold", &hold) || !read("translation", &translation) ||
           !new_key || (hold & kSpace) ||
           (hold & (hold - 1)) == 0 || translation == hold ||
           (translation & hold) != hold || (translation & kSpace) ||
@@ -632,6 +673,7 @@ bool FlutterWindow::OnCreate() {
       result->NotImplemented();
     }
   });
+  SyncPhysicalKeys();
   hook = SetWindowsHookEx(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandle(nullptr), 0);
 
   // The Dart side shows the window only for settings or the inactive HUD.

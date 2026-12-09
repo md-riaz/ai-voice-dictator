@@ -131,7 +131,9 @@ extension _HomePage on _SettingsViewState {
                 'hold:${controller.shortcut}:${controller.pageError}',
               ),
               initialValue: controller.shortcut,
-              decoration: const InputDecoration(labelText: 'Hold to dictate'),
+              decoration: const InputDecoration(
+                labelText: 'Dictation shortcut',
+              ),
               items: [
                 for (final base in SettingsStore.shortcutBases)
                   DropdownMenuItem(

@@ -89,17 +89,22 @@ class DictationService {
 
   final List<String> _audit = [];
   static const _liveAuditPath = String.fromEnvironment('LIVE_AUDIT_PATH');
+  static final String diagnosticLogPath = _liveAuditPath.isNotEmpty
+      ? _liveAuditPath
+      : '${Directory.systemTemp.path}${Platform.pathSeparator}ai-voice-dictator-diagnostic.log';
   void _recordAudit(String event) {
     if (_audit.length < 500) _audit.add(event);
-    if (_liveAuditPath.isNotEmpty) {
-      try {
-        File(_liveAuditPath).writeAsStringSync(
-          '${DateTime.now().toIso8601String()} $event\n',
-          mode: FileMode.append,
-        );
-      } on FileSystemException {
-        return;
+    try {
+      final file = File(diagnosticLogPath);
+      if (file.existsSync() && file.lengthSync() > 512 * 1024) {
+        file.writeAsStringSync('');
       }
+      file.writeAsStringSync(
+        '${DateTime.now().toIso8601String()} $event\n',
+        mode: FileMode.append,
+      );
+    } on FileSystemException {
+      return;
     }
   }
 
@@ -107,6 +112,7 @@ class DictationService {
     final generation = ++_generation;
     _audit.clear();
     final startupClock = Stopwatch()..start();
+    _recordAudit('Session started');
     _recordAudit('Recording: setup started 0ms');
     await _checkPasswordField();
     _checkCancelled(generation);
@@ -235,6 +241,8 @@ class DictationService {
                 delta,
                 target,
                 active: () => generation == _generation,
+                onAudit: (event) => liveAudit('typing #$sequence $event'),
+                allowHeldModifiers: true,
               );
             }
             liveAudit(
@@ -257,8 +265,18 @@ class DictationService {
       _livePreview = live;
       try {
         transport.start();
-        await audio.startLive(transport.add, deviceId: settings.deviceId());
+        var firstAudio = true;
+        await audio.startLive((bytes) {
+          if (firstAudio) {
+            firstAudio = false;
+            _recordAudit(
+              'Recording: first audio captured ${startupClock.elapsedMilliseconds}ms',
+            );
+          }
+          transport.add(bytes);
+        }, deviceId: settings.deviceId());
         await _checkCapture(generation);
+        if (!transport.failed) update(LiveTranscribeService.listening);
         _recordAudit(
           'Recording: microphone started ${startupClock.elapsedMilliseconds}ms',
         );

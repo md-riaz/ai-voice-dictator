@@ -142,9 +142,12 @@ class SettingsStore {
   SettingsStore({FlutterSecureStorage? secureStorage})
     : _secure = secureStorage ?? const FlutterSecureStorage();
   final FlutterSecureStorage _secure;
+  String? _cachedApiKey;
   late SharedPreferences _prefs;
   int _savedHistoryRetention = 0;
   Database? _database;
+  String? _databasePath;
+  Future<void>? _databaseReopen;
   Database get _historyDatabase =>
       _database ?? (throw StateError('History storage is unavailable.'));
 
@@ -161,6 +164,7 @@ class SettingsStore {
     final path =
         databasePath ??
         p.join((await getApplicationSupportDirectory()).path, 'history.sqlite');
+    _databasePath = path;
     try {
       if (path != inMemoryDatabasePath) {
         await Directory(p.dirname(path)).create(recursive: true);
@@ -240,13 +244,30 @@ class SettingsStore {
     }
   }
 
+  Future<Database> _availableHistoryDatabase() async {
+    final database = _database;
+    if (database != null) return database;
+    final path = _databasePath;
+    if (path == null) return _historyDatabase;
+    final reopen = _databaseReopen ??= _initialize(path, false);
+    try {
+      await reopen;
+    } finally {
+      if (identical(_databaseReopen, reopen)) _databaseReopen = null;
+    }
+    return _historyDatabase;
+  }
+
   Future<String> apiKey() async =>
-      await _secure.read(key: 'gemini_api_key') ?? '';
+      _cachedApiKey ??= await _secure.read(key: 'gemini_api_key') ?? '';
   Future<void> saveApiKey(String key) async {
     if (key.trim().isEmpty) {
       await _secure.delete(key: 'gemini_api_key');
+      _cachedApiKey = '';
     } else {
-      await _secure.write(key: 'gemini_api_key', value: key.trim());
+      final value = key.trim();
+      await _secure.write(key: 'gemini_api_key', value: value);
+      _cachedApiKey = value;
     }
   }
 
@@ -356,7 +377,7 @@ class SettingsStore {
   bool restoreClipboard() => _prefs.getBool('restore_clipboard') ?? false;
   Future<void> setRestoreClipboard(bool value) async =>
       _prefs.setBool('restore_clipboard', value);
-  bool streamPreview() => _prefs.getBool('stream_preview') ?? true;
+  bool streamPreview() => _prefs.getBool('stream_preview') ?? false;
   Future<void> setStreamPreview(bool value) async =>
       _prefs.setBool('stream_preview', value);
   List<String> liveVocabulary() =>
@@ -380,7 +401,7 @@ class SettingsStore {
     if (![0, 30, 90, 365].contains(days)) {
       throw const FormatException('Invalid history retention.');
     }
-    final db = days > 0 ? _historyDatabase : null;
+    final db = days > 0 ? await _availableHistoryDatabase() : null;
     if (!await _prefs.setInt('history_retention_days', days)) {
       throw StateError('History retention could not be saved.');
     }
@@ -529,7 +550,8 @@ class SettingsStore {
     String? mode,
   }) async {
     final now = DateTime.now();
-    return _historyDatabase.transaction((txn) async {
+    final database = await _availableHistoryDatabase();
+    return database.transaction((txn) async {
       final id = await txn.insert('history', {
         'text': text,
         'word_count': _wordCount(text),
@@ -565,7 +587,8 @@ class SettingsStore {
   }
 
   Future<void> updateTechnicalDetails(int id, List<String> details) async {
-    await _historyDatabase.update(
+    final database = await _availableHistoryDatabase();
+    await database.update(
       'history',
       {'technical_details': jsonEncode(details)},
       where: 'id = ?',
@@ -574,7 +597,7 @@ class SettingsStore {
   }
 
   Future<void> clearHistory() async {
-    final db = _historyDatabase;
+    final db = await _availableHistoryDatabase();
     await db.delete('history');
     await db.execute('VACUUM');
   }
@@ -585,12 +608,10 @@ class SettingsStore {
     int daysCount = 7,
     String period = 'all',
   }) async {
-    if (_database == null) {
-      return const DictationStats.empty();
-    }
+    final database = await _availableHistoryDatabase();
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final rows = await _historyDatabase.rawQuery('''
+    final rows = await database.rawQuery('''
       SELECT date(created_at / 1000.0, 'unixepoch', 'localtime') AS day,
              COUNT(*) AS sessions,
              SUM(word_count) AS words,
@@ -694,7 +715,8 @@ class SettingsStore {
   }
 
   Future<List<HistoryEntry>> historyPage({int? beforeId}) async {
-    final rows = await _historyDatabase.query(
+    final database = await _availableHistoryDatabase();
+    final rows = await database.query(
       'history',
       where: beforeId == null ? null : 'id < ?',
       whereArgs: beforeId == null ? null : [beforeId],

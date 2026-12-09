@@ -73,6 +73,8 @@ class FlowDesktop implements DesktopService {
     String text,
     int target, {
     bool Function()? active,
+    void Function(String)? onAudit,
+    bool allowHeldModifiers = false,
   }) async {
     expect(target, this.target);
     typed = text;

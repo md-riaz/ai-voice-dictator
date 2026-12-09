@@ -370,6 +370,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Your workspace'), findsOneWidget);
     expect(find.textContaining('Recording limit: 12 MiB'), findsOneWidget);
+    await tester.tap(find.text('Setup'));
+    await tester.pumpAndSettle();
+    expect(find.text('Open Google AI Studio API keys'), findsOneWidget);
   });
   testWidgets('settings opens when device enumeration stalls', (tester) async {
     final service = FakeSettingsService()
@@ -761,7 +764,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Processing details').first);
     await tester.pumpAndSettle();
-    expect(find.text('Request complete 3200ms'), findsOneWidget);
+    expect(find.text('Request complete'), findsOneWidget);
+    expect(find.text('3.20 s'), findsOneWidget);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     expect(find.textContaining('24/11/2026 12:05 PM'), findsOneWidget);

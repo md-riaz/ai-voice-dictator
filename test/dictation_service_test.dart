@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 class FakeSettings implements SettingsStore {
   final events = <String>[];
+  List<String> technicalDetails = const [];
   String transcriptionLanguage = 'auto';
   @override
   Future<String> apiKey() async => 'test';
@@ -45,6 +46,7 @@ class FakeSettings implements SettingsStore {
     String? mode,
   }) async {
     events.add('history:$text');
+    this.technicalDetails = technicalDetails;
     return 1;
   }
 
@@ -103,6 +105,7 @@ class FakeDesktop implements DesktopService {
   int captureTarget() => target;
   bool copyFails = false;
   bool typingFails = false;
+  bool? allowedHeldModifiers;
   @override
   Future<void> copyTranscript(String text) async {
     if (copyFails) throw StateError('Clipboard unavailable');
@@ -114,8 +117,12 @@ class FakeDesktop implements DesktopService {
     String text,
     int target, {
     bool Function()? active,
+    void Function(String)? onAudit,
+    bool allowHeldModifiers = false,
   }) async {
+    allowedHeldModifiers = allowHeldModifiers;
     events.add('type:$text');
+    onAudit?.call('fake dispatch complete');
     if (typingFails) throw StateError('Typing failed');
   }
 
@@ -454,10 +461,11 @@ void main() {
     final settings = FakeSettings();
     final preview = <String>[];
     final transport = FakeLiveTransport(['world?']);
+    final desktop = FakeDesktop(settings.events);
     final service = DictationService(
       settings,
       FakeAudio(file),
-      FakeDesktop(settings.events),
+      desktop,
       createLiveTransport: (_) => transport,
       formatTranscript: (text, {targetLanguage}) async {
         fail('Live dictation must not send a text request.');
@@ -470,23 +478,33 @@ void main() {
     transport.emitInterim('Helo');
     transport.emitInterim('Hello');
     await Future<void>.delayed(Duration.zero);
-    expect(preview, ['Helo', 'Hello']);
+    expect(preview, [LiveTranscribeService.listening, 'Helo', 'Hello']);
     expect(settings.events, isEmpty);
 
     transport.emitFinal('Hello,');
     await Future<void>.delayed(Duration.zero);
     expect(preview.last, LiveTranscribeService.listening);
     expect(settings.events, ['type:Hello,']);
+    expect(desktop.allowedHeldModifiers, isTrue);
 
     transport.emitInterim('world');
     await service.finish();
-    expect(preview, ['Helo', 'Hello', LiveTranscribeService.listening]);
+    expect(preview, [
+      LiveTranscribeService.listening,
+      'Helo',
+      'Hello',
+      LiveTranscribeService.listening,
+    ]);
     expect(settings.events, [
       'type:Hello,',
       'type: world?',
       'copy:Hello, world?',
       'history:Hello, world?',
     ]);
+    expect(
+      settings.technicalDetails,
+      contains(contains('typing #1 fake dispatch complete')),
+    );
   });
 
   for (final translationFails in [false, true]) {
@@ -522,6 +540,7 @@ void main() {
         await service.start(translate: true);
         await service.finish();
         expect(preview, [
+          LiveTranscribeService.listening,
           'Bonjour',
           'Translating…',
           if (translationFails) 'Transcribing full recording…',

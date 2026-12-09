@@ -98,10 +98,15 @@ Future<void> main(List<String> args) async {
       (await module.settings.apiKey()).isEmpty) {
     await module.controller.showSettings();
   }
+  await module.desktop.requestMicrophonePermission();
 }
 
 class DictatorApp extends StatelessWidget {
-  const DictatorApp({super.key, required this.module, required this.storeUpdate});
+  const DictatorApp({
+    super.key,
+    required this.module,
+    required this.storeUpdate,
+  });
   final AppModule module;
   final Future<Uri?> storeUpdate;
 

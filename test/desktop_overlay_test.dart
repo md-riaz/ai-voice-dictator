@@ -70,11 +70,13 @@ void main() {
     await desktop.updateHudLevel(0.7);
     await desktop.showHud();
     await desktop.hideHud();
+    await desktop.requestMicrophonePermission();
     expect(calls.map((call) => call.method), [
       'updateHud',
       'updateHudLevel',
       'showHud',
       'hideHud',
+      'requestMicrophonePermission',
     ]);
     expect(calls.first.arguments['state'], 'writing');
     expect(calls[1].arguments['level'], 0.7);

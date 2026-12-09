@@ -36,13 +36,21 @@ extension _SetupPage on _SettingsViewState {
             if (controller.needsSetup) ...[
               const SizedBox(height: 12),
               const Text('Save and validate your Gemini API key to continue.'),
+              const SizedBox(height: 12),
+              const Text(
+                '1. Open Google AI Studio and sign in.\n'
+                '2. Use an existing Google Cloud project, or create one if needed. Import an existing project if it is not listed.\n'
+                '3. Create or select an API key, copy only the key (not the project ID), then paste and save it below.',
+              ),
+            ] else ...[
+              const SizedBox(height: 12),
+              Text(
+                'Connection is ready. Change the key only when switching Google projects.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
             ],
-            const SizedBox(height: 12),
-            const Text(
-              '1. Open Google AI Studio and sign in.\n'
-              '2. Use an existing Google Cloud project, or create one if needed. Import an existing project if it is not listed.\n'
-              '3. Create or select an API key, copy only the key (not the project ID), then paste and save it below.',
-            ),
             TextButton.icon(
               onPressed: _openApiKeys,
               icon: const Icon(Icons.open_in_new),
@@ -99,74 +107,15 @@ extension _SetupPage on _SettingsViewState {
         elevated: false,
         color: colors.surfaceContainerLowest,
         padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _heading(
-              context,
-              Icons.auto_awesome_outlined,
-              'Gemini model',
-              'Choose a model or enter a model ID supported by your API key.',
-            ),
-            const SizedBox(height: 20),
-            _modelPicker(),
-          ],
-        ),
-      ),
-      const SizedBox(height: 16),
-      VeloraCard(
-        elevated: false,
-        color: colors.surfaceContainerLowest,
-        padding: const EdgeInsets.all(24),
-        child: Theme(
-          data: theme.copyWith(dividerColor: Colors.transparent),
-          child: ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            childrenPadding: const EdgeInsets.only(top: 12, bottom: 4),
-            shape: const Border(),
-            collapsedShape: const Border(),
-            leading: const Icon(Icons.tune_rounded),
-            title: const Text('Dictation prompt'),
-            subtitle: const Text(
-              'View or customize how Gemini formats your speech.',
-            ),
-            children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'The translation shortcut uses the target language.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: controller.systemPrompt,
-                minLines: 6,
-                maxLines: 12,
-                maxLength: 5000,
-                decoration: const InputDecoration(labelText: 'System prompt'),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  VeloraButton(
-                    label: 'Save prompt',
-                    size: VeloraButtonSize.small,
-                    onPressed: _updatePrompt,
-                  ),
-                  const SizedBox(width: 12),
-                  VeloraButton(
-                    label: 'Restore default',
-                    size: VeloraButtonSize.small,
-                    variant: VeloraButtonVariant.outline,
-                    onPressed: () => _updatePrompt(reset: true),
-                  ),
-                ],
-              ),
-            ],
+        child: SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.bolt_rounded),
+          title: const Text('Live transcription'),
+          subtitle: const Text(
+            'On: confirmed phrases appear while you speak. Off: the complete transcript is formatted and inserted when you release the shortcut.',
           ),
+          value: controller.streamPreview,
+          onChanged: controller.setStreamPreview,
         ),
       ),
       const SizedBox(height: 16),
@@ -334,12 +283,41 @@ extension _SetupPage on _SettingsViewState {
         elevated: false,
         color: colors.surfaceContainerLowest,
         padding: const EdgeInsets.all(24),
-        child: SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Restore previous clipboard after paste'),
-          subtitle: const Text('Off: keep the transcript on the clipboard.'),
-          value: controller.restoreClipboard,
-          onChanged: controller.setRestoreClipboard,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _heading(
+              context,
+              Icons.desktop_windows_outlined,
+              'Windows behavior',
+              'Choose how the app starts and handles your clipboard.',
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Launch at sign-in'),
+              subtitle: Text(
+                controller.autoStart == null
+                    ? 'Unavailable on this device.'
+                    : 'Start AI Voice Dictator when you sign in to Windows.',
+              ),
+              value: controller.autoStart ?? false,
+              onChanged:
+                  controller.autoStart == null || controller.changingAutoStart
+                  ? null
+                  : controller.setAutoStart,
+            ),
+            const Divider(),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Restore previous clipboard after paste'),
+              subtitle: const Text(
+                'Off: keep the latest transcript on the clipboard.',
+              ),
+              value: controller.restoreClipboard,
+              onChanged: controller.setRestoreClipboard,
+            ),
+          ],
         ),
       ),
       const SizedBox(height: 16),
@@ -347,19 +325,18 @@ extension _SetupPage on _SettingsViewState {
         elevated: false,
         color: colors.surfaceContainerLowest,
         padding: const EdgeInsets.all(24),
-        child: SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Launch at sign-in'),
-          subtitle: Text(
-            controller.autoStart == null
-                ? 'Unavailable on this device.'
-                : 'Start AI Voice Dictator when you sign in to Windows.',
-          ),
-          value: controller.autoStart ?? false,
-          onChanged:
-              controller.autoStart == null || controller.changingAutoStart
-              ? null
-              : controller.setAutoStart,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _heading(
+              context,
+              Icons.auto_awesome_outlined,
+              'Gemini model',
+              'Choose a model or enter a model ID supported by your API key.',
+            ),
+            const SizedBox(height: 20),
+            _modelPicker(),
+          ],
         ),
       ),
       const SizedBox(height: 16),
@@ -367,14 +344,55 @@ extension _SetupPage on _SettingsViewState {
         elevated: false,
         color: colors.surfaceContainerLowest,
         padding: const EdgeInsets.all(24),
-        child: SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Live transcription'),
-          subtitle: const Text(
-            'On: preview speech in the HUD and type confirmed phrases. Off: insert when you stop. In other apps, use hands-free mode for live typing.',
+        child: Theme(
+          data: theme.copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(top: 12, bottom: 4),
+            shape: const Border(),
+            collapsedShape: const Border(),
+            leading: const Icon(Icons.tune_rounded),
+            title: const Text('Dictation prompt'),
+            subtitle: const Text(
+              'View or customize how Gemini formats your speech.',
+            ),
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'The translation shortcut uses the target language.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: controller.systemPrompt,
+                minLines: 6,
+                maxLines: 12,
+                maxLength: 5000,
+                decoration: const InputDecoration(labelText: 'System prompt'),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  VeloraButton(
+                    label: 'Save prompt',
+                    size: VeloraButtonSize.small,
+                    onPressed: _updatePrompt,
+                  ),
+                  const SizedBox(width: 12),
+                  VeloraButton(
+                    label: 'Restore default',
+                    size: VeloraButtonSize.small,
+                    variant: VeloraButtonVariant.outline,
+                    onPressed: () => _updatePrompt(reset: true),
+                  ),
+                ],
+              ),
+            ],
           ),
-          value: controller.streamPreview,
-          onChanged: controller.setStreamPreview,
         ),
       ),
       const SizedBox(height: 16),

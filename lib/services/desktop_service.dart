@@ -382,6 +382,16 @@ class DesktopService {
   Future<void> setRecording(bool active) =>
       _keyChannel.invokeMethod<void>('setRecording', active);
 
+  Future<void> requestMicrophonePermission() async {
+    try {
+      await _keyChannel.invokeMethod<bool>('requestMicrophonePermission');
+    } on MissingPluginException {
+      // Native permission requests are available only in the Windows app.
+    } on PlatformException catch (error) {
+      debugPrint('Could not request microphone permission: ${error.code}');
+    }
+  }
+
   Future<void> registerShortcuts(
     String primary,
     String translation,
@@ -430,27 +440,52 @@ class DesktopService {
     String text,
     int target, {
     bool Function()? active,
+    void Function(String)? onAudit,
+    bool allowHeldModifiers = false,
   }) async {
     if (text.isEmpty) throw StateError('No text to type.');
     final keyState = _user32
         .lookupFunction<Int16 Function(Int32), int Function(int)>(
           'GetAsyncKeyState',
         );
-    bool modifiersHeld() => [
-      0x10,
-      0x11,
-      0x12,
-      0x5b,
-      0x5c,
-    ].any((key) => (keyState(key) & 0x8000) != 0);
-    final deadline = DateTime.now().add(const Duration(seconds: 2));
-    while (modifiersHeld() && DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+    const modifierKeys = {
+      0xa0: 'LeftShift',
+      0xa1: 'RightShift',
+      0xa2: 'LeftCtrl',
+      0xa3: 'RightCtrl',
+      0xa4: 'LeftAlt',
+      0xa5: 'RightAlt',
+      0x5b: 'LeftWin',
+      0x5c: 'RightWin',
+    };
+    List<int> heldModifierKeys() => [
+      for (final key in modifierKeys.keys)
+        if ((keyState(key) & 0x8000) != 0) key,
+    ];
+    String heldModifiers() => heldModifierKeys()
+        .map((key) => modifierKeys[key])
+        .whereType<String>()
+        .join('+');
+
+    var modifiers = heldModifiers();
+    onAudit?.call(
+      'input target=$target foreground=${captureTarget()} '
+      'units=${text.codeUnits.length} modifiers=${modifiers.isEmpty ? 'none' : modifiers}',
+    );
+    if (!allowHeldModifiers) {
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (modifiers.isNotEmpty && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        modifiers = heldModifiers();
+      }
+      if (active?.call() == false) return;
+      if (modifiers.isNotEmpty) {
+        onAudit?.call('input blocked modifiers=$modifiers');
+        throw StateError('Release the shortcut keys to type the transcript.');
+      }
+      onAudit?.call('input modifiers cleared');
     }
     if (active?.call() == false) return;
-    if (modifiersHeld()) {
-      throw StateError('Release the shortcut keys to type the transcript.');
-    }
     final send = _user32
         .lookupFunction<
           Uint32 Function(Uint32, Pointer<_Input>, Int32),
@@ -461,34 +496,38 @@ class DesktopService {
         .replaceAll('\r', '\n')
         .codeUnits;
     // shortcut: SendInput cannot confirm field acceptance; use UI Automation when reliable.
+    var requestedTotal = 0;
+    var sentTotal = 0;
     for (var offset = 0; offset < units.length;) {
-      if (target == 0 || captureTarget() != target) {
+      final foreground = captureTarget();
+      if (target == 0 || foreground != target) {
+        onAudit?.call(
+          'input target changed expected=$target foreground=$foreground offset=$offset',
+        );
         throw StateError(
           'The target window changed. Text may be partially typed.',
         );
       }
-      var count = (units.length - offset).clamp(0, 128);
-      if (offset + count < units.length &&
-          units[offset + count - 1] >= 0xd800 &&
-          units[offset + count - 1] <= 0xdbff) {
-        count--;
-      }
+      const count = 1;
       final inputs = calloc<_Input>(count * 2);
       try {
         for (var i = 0; i < count; i++) {
           inputs[2 * i].type = 1;
-          final newline = units[offset + i] == 10;
-          inputs[2 * i].data.keyboard.key = newline ? 0x0d : 0;
-          inputs[2 * i].data.keyboard.scan = newline ? 0 : units[offset + i];
-          inputs[2 * i].data.keyboard.flags = newline ? 0 : 4;
+          final unit = units[offset + i];
+          final virtualKey = unit == 10 ? 0x0d : (unit == 32 ? 0x20 : 0);
+          inputs[2 * i].data.keyboard.key = virtualKey;
+          inputs[2 * i].data.keyboard.scan = virtualKey == 0 ? unit : 0;
+          inputs[2 * i].data.keyboard.flags = virtualKey == 0 ? 4 : 0;
           inputs[2 * i + 1].type = 1;
-          inputs[2 * i + 1].data.keyboard.key = newline ? 0x0d : 0;
-          inputs[2 * i + 1].data.keyboard.scan = newline
-              ? 0
-              : units[offset + i];
-          inputs[2 * i + 1].data.keyboard.flags = newline ? 2 : 6;
+          inputs[2 * i + 1].data.keyboard.key = virtualKey;
+          inputs[2 * i + 1].data.keyboard.scan = virtualKey == 0 ? unit : 0;
+          inputs[2 * i + 1].data.keyboard.flags = virtualKey == 0 ? 6 : 2;
         }
-        if (send(count * 2, inputs, sizeOf<_Input>()) != count * 2) {
+        final requested = count * 2;
+        final sent = send(requested, inputs, sizeOf<_Input>());
+        requestedTotal += requested;
+        sentTotal += sent;
+        if (sent != requested) {
           throw StateError(
             'Windows could not type everything. Text may be partial.',
           );
@@ -497,7 +536,14 @@ class DesktopService {
         calloc.free(inputs);
       }
       offset += count;
+      await Future<void>.delayed(
+        Duration(milliseconds: units[offset - 1] == 32 ? 12 : 1),
+      );
     }
+    onAudit?.call(
+      'SendInput units=${units.length} requested=$requestedTotal sent=$sentTotal paced=true',
+    );
+    onAudit?.call('input dispatch complete units=${units.length}');
   }
 
   Future<void> paste(

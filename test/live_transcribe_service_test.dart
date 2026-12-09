@@ -250,6 +250,36 @@ void main() {
     },
   );
 
+  testWidgets('keeps earlier finals when the trailing activity is empty', (
+    tester,
+  ) async {
+    final socket = _FakeSocket();
+    const drainTimeout = Duration(milliseconds: 100);
+    final audit = <String>[];
+    final service = LiveTranscribeService(
+      apiKey: 'test-key',
+      model: 'gemini-3.5-transcribe-live',
+      manualActivity: true,
+      connect: () async => socket,
+      drainTimeout: drainTimeout,
+      onAudit: audit.add,
+    );
+    service.start();
+    await tester.pump();
+    socket.receive({'setupComplete': {}});
+    await tester.pump();
+    socket.content(segment: 'complete sentence', generationComplete: true);
+    service.add(_pcm(100, 1));
+
+    final finishing = service.finish();
+    await tester.pump();
+    await tester.pump(drainTimeout);
+    await finishing;
+
+    expect(service.failed, isFalse);
+    expect(audit, contains('finish accepted empty trailing activity'));
+  });
+
   testWidgets('manual typing commits a pause, then drains remaining speech', (
     tester,
   ) async {
