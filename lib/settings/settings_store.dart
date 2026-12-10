@@ -272,9 +272,13 @@ class SettingsStore {
   }
 
   Future<void> enableAutoStartByDefault(
-    Future<void> Function(bool) setEnabled,
-  ) async {
-    if (_prefs.getBool('auto_start_initialized') == true) return;
+    Future<void> Function(bool) setEnabled, {
+    Future<bool> Function()? isEnabled,
+  }) async {
+    if (_prefs.getBool('auto_start_initialized') == true) {
+      if (isEnabled != null && await isEnabled()) await setEnabled(true);
+      return;
+    }
     await setEnabled(true);
     await _prefs.setBool('auto_start_initialized', true);
   }

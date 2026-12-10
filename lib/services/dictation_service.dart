@@ -382,6 +382,14 @@ class DictationService {
         key,
         model: model,
         systemPrompt: settings.systemPrompt(),
+        onModelFallback: (fallbackModel) async {
+          try {
+            await settings.setModel(fallbackModel);
+            audit('model fallback saved');
+          } catch (_) {
+            audit('model fallback save failed');
+          }
+        },
         onAudit: (event) {
           if (generation == _generation) _recordAudit(event);
         },
