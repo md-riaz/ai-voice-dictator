@@ -1,3 +1,4 @@
+import 'package:ai_voice_dictator/services/desktop_platform.dart';
 import 'package:ai_voice_dictator/services/desktop_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -65,6 +66,7 @@ void main() {
       onSuspend: () {},
       onResume: () {},
       onExit: () {},
+      platform: const WindowsDesktopPlatform(),
     );
     await desktop.updateHud('writing', '', 3);
     await desktop.updateHudLevel(0.7);

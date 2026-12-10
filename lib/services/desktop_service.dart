@@ -13,10 +13,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/legacy.dart';
 import 'package:velora_desktop/velora_desktop.dart';
 
-String normalizeWindowsLineEndings(String text) => text
-    .replaceAll('\r\n', '\n')
-    .replaceAll('\r', '\n')
-    .replaceAll('\n', '\r\n');
+import 'desktop_platform.dart';
+
+String normalizeWindowsLineEndings(String text) =>
+    const WindowsDesktopPlatform().normalizeClipboardText(text);
 
 @visibleForTesting
 bool isTrayActivation(nativeapi.TrayIconEvent event) =>
@@ -285,7 +285,8 @@ class DesktopService {
     required this.onResume,
     required this.onExit,
     this.onKeyEvent,
-  });
+    DesktopPlatformBoundary? platform,
+  }) : _platform = platform ?? currentDesktopPlatform();
   final VoidCallback onHotkey;
   final VoidCallback onTranslate;
   final VoidCallback onSettings;
@@ -295,8 +296,10 @@ class DesktopService {
   final VoidCallback onResume;
   final VoidCallback onExit;
   final void Function(String)? onKeyEvent;
+  final DesktopPlatformBoundary _platform;
   static const _keyChannel = MethodChannel('ai_voice_dictator/keys');
-  final _user32 = DynamicLibrary.open('user32.dll');
+  late final _user32 = DynamicLibrary.open('user32.dll');
+  int _macTarget = 0;
   bool hotkeysAvailable = false;
   late final VeloraDesktopCoordinator _desktop;
   final _window = _WindowAdapter();
@@ -304,7 +307,6 @@ class DesktopService {
   StreamSubscription<VeloraDesktopEvent>? _desktopEvents;
 
   Future<void> initialize({List<String> launchArguments = const []}) async {
-    if (!Platform.isWindows) throw UnsupportedError('Windows is required.');
     await windowManager.ensureInitialized();
     try {
       await windowManager.waitUntilReadyToShow(
@@ -328,8 +330,12 @@ class DesktopService {
       ),
       window: _window,
       tray: _TrayPort(this),
-      singleInstance: WindowsSingleInstanceAdapter(),
-      autoStart: NativeApiAutoStartAdapter(),
+      singleInstance: _platform.supportsSingleInstance
+          ? WindowsSingleInstanceAdapter()
+          : null,
+      autoStart: _platform.supportsAutoStart
+          ? NativeApiAutoStartAdapter()
+          : null,
       power: PowerStateMonitorAdapter(),
       storage: _storage,
     );
@@ -339,11 +345,17 @@ class DesktopService {
         'Desktop initialization degraded: ${_desktop.capabilities.problems}',
       );
     }
-    _keyChannel.setMethodCallHandler((call) async {
-      onKeyEvent?.call(call.method);
-    });
-    hotkeysAvailable =
-        await _keyChannel.invokeMethod<bool>('available') == true;
+    if (_platform.supportsNativeKeyChannel) {
+      _keyChannel.setMethodCallHandler((call) async {
+        final arguments = call.arguments;
+        if (_platform.supportsMacOsInput && arguments is Map) {
+          _macTarget = arguments['target'] as int? ?? _macTarget;
+        }
+        onKeyEvent?.call(call.method);
+      });
+      hotkeysAvailable =
+          await _keyChannel.invokeMethod<bool>('available') == true;
+    }
     debugPrint(
       'Global shortcuts: ${hotkeysAvailable ? 'ready' : 'unavailable'}',
     );
@@ -361,7 +373,9 @@ class DesktopService {
 
   bool get trayAvailable => _desktop.capabilities.tray;
   bool get singleInstanceAvailable => _desktop.capabilities.singleInstance;
+  bool get singleInstanceExpected => _platform.supportsSingleInstance;
   bool get autoStartAvailable => _desktop.capabilities.autoStart;
+  String get hotkeyUnavailableMessage => _platform.hotkeyUnavailableMessage;
   Future<bool> isAutoStartEnabled() => _desktop.isAutoStartEnabled();
   Future<void> setAutoStart(bool enabled) => _desktop.setAutoStart(enabled);
 
@@ -379,14 +393,16 @@ class DesktopService {
     }
   }
 
-  Future<void> setRecording(bool active) =>
-      _keyChannel.invokeMethod<void>('setRecording', active);
+  Future<void> setRecording(bool active) => _platform.supportsNativeKeyChannel
+      ? _keyChannel.invokeMethod<void>('setRecording', active)
+      : Future<void>.value();
 
   Future<void> requestMicrophonePermission() async {
+    if (!_platform.supportsNativeKeyChannel) return;
     try {
       await _keyChannel.invokeMethod<bool>('requestMicrophonePermission');
     } on MissingPluginException {
-      // Native permission requests are available only in the Windows app.
+      // Native permission requests are unavailable in tests and unsupported builds.
     } on PlatformException catch (error) {
       debugPrint('Could not request microphone permission: ${error.code}');
     }
@@ -413,12 +429,19 @@ class DesktopService {
     }
   }
 
-  int captureTarget() =>
-      _user32.lookupFunction<IntPtr Function(), int Function()>(
-        'GetForegroundWindow',
-      )();
+  int captureTarget() => _platform.supportsMacOsInput
+      ? _macTarget
+      : _platform.supportsWindowsInput
+      ? _user32.lookupFunction<IntPtr Function(), int Function()>(
+          'GetForegroundWindow',
+        )()
+      : 0;
 
   bool isAppForeground() {
+    if (_platform.supportsMacOsInput) return captureTarget() == pid;
+    if (!_platform.supportsWindowsInput) {
+      return _platform.assumesAppForeground;
+    }
     final target = captureTarget();
     if (target == 0) return false;
     final processId = calloc<Uint32>();
@@ -433,8 +456,9 @@ class DesktopService {
     }
   }
 
-  Future<void> copyTranscript(String text) =>
-      Clipboard.setData(ClipboardData(text: normalizeWindowsLineEndings(text)));
+  Future<void> copyTranscript(String text) => Clipboard.setData(
+    ClipboardData(text: _platform.normalizeClipboardText(text)),
+  );
 
   Future<void> typeText(
     String text,
@@ -444,6 +468,24 @@ class DesktopService {
     bool allowHeldModifiers = false,
   }) async {
     if (text.isEmpty) throw StateError('No text to type.');
+    if (_platform.supportsMacOsInput) {
+      if (active?.call() == false) return;
+      final typed = await _keyChannel.invokeMethod<bool>('typeText', {
+        'text': _platform.normalizeClipboardText(text),
+        'target': target,
+      });
+      if (typed != true) {
+        throw StateError(
+          'macOS could not type the transcript into the target app.',
+        );
+      }
+      return;
+    }
+    if (!_platform.supportsWindowsInput) {
+      throw UnsupportedError(
+        'Automatic text insertion is not available on this platform yet.',
+      );
+    }
     final keyState = _user32
         .lookupFunction<Int16 Function(Int32), int Function(int)>(
           'GetAsyncKeyState',
@@ -553,6 +595,21 @@ class DesktopService {
     bool Function()? active,
   }) async {
     if (text.isEmpty) throw StateError('No text to paste.');
+    if (_platform.supportsMacOsInput) {
+      if (active?.call() == false) return;
+      final pasted = await _keyChannel.invokeMethod<bool>('pasteText', {
+        'text': _platform.normalizeClipboardText(text),
+        'target': target,
+        'restoreClipboard': restoreClipboard,
+      });
+      if (pasted != true) throw const PasteNotDispatched();
+      return;
+    }
+    if (!_platform.supportsWindowsInput) {
+      throw UnsupportedError(
+        'Automatic text insertion is not available on this platform yet.',
+      );
+    }
     final keyState = _user32
         .lookupFunction<Int16 Function(Int32), int Function(int)>(
           'GetAsyncKeyState',
@@ -632,18 +689,26 @@ class DesktopService {
   }
 
   Future<void> updateHud(String state, String message, int seconds) =>
-      _keyChannel.invokeMethod<void>('updateHud', {
-        'state': state,
-        'message': message,
-        'seconds': seconds,
-      });
+      _platform.supportsNativeKeyChannel
+      ? _keyChannel.invokeMethod<void>('updateHud', {
+          'state': state,
+          'message': message,
+          'seconds': seconds,
+        })
+      : Future<void>.value();
 
   Future<void> updateHudLevel(double level) =>
-      _keyChannel.invokeMethod<void>('updateHudLevel', {'level': level});
+      _platform.supportsNativeKeyChannel
+      ? _keyChannel.invokeMethod<void>('updateHudLevel', {'level': level})
+      : Future<void>.value();
 
-  Future<void> showHud() => _keyChannel.invokeMethod<void>('showHud');
+  Future<void> showHud() => _platform.supportsNativeKeyChannel
+      ? _keyChannel.invokeMethod<void>('showHud')
+      : Future<void>.value();
 
-  Future<void> hideHud() => _keyChannel.invokeMethod<void>('hideHud');
+  Future<void> hideHud() => _platform.supportsNativeKeyChannel
+      ? _keyChannel.invokeMethod<void>('hideHud')
+      : Future<void>.value();
 
   Future<void> showSettings() async {
     try {
@@ -656,7 +721,9 @@ class DesktopService {
     await windowManager.setAlwaysOnTop(false);
     await windowManager.setSkipTaskbar(false);
     if (await windowManager.isMinimized()) await windowManager.restore();
-    await _keyChannel.invokeMethod<void>('ensureWindowVisible');
+    if (_platform.supportsNativeKeyChannel) {
+      await _keyChannel.invokeMethod<void>('ensureWindowVisible');
+    }
     await windowManager.show();
     await windowManager.focus();
   }
