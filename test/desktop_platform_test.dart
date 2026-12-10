@@ -15,15 +15,11 @@ DesktopService _service(DesktopPlatformBoundary platform) => DesktopService(
 );
 
 void main() {
-  test('macOS boundary keeps shared runtime away from Win32', () async {
+  test('macOS boundary keeps shared runtime away from Win32', () {
     final service = _service(const MacOsDesktopPlatform());
 
     expect(service.captureTarget(), 0);
-    expect(service.isAppForeground(), isTrue);
-    await expectLater(
-      service.typeText('hello', 0),
-      throwsA(isA<UnsupportedError>()),
-    );
+    expect(service.isAppForeground(), isFalse);
   });
 
   test('platform clipboard line endings stay native', () {
@@ -37,12 +33,20 @@ void main() {
     );
   });
 
-  test('macOS first slice disables unfinished integrations', () {
+  test('macOS boundary enables native shortcuts and text delivery', () {
     const platform = MacOsDesktopPlatform();
 
-    expect(platform.supportsNativeKeyChannel, isFalse);
+    expect(platform.supportsNativeKeyChannel, isTrue);
+    expect(platform.supportsMacOsInput, isTrue);
     expect(platform.supportsWindowsInput, isFalse);
     expect(platform.supportsSingleInstance, isFalse);
     expect(platform.supportsAutoStart, isFalse);
+  });
+
+  test('unsupported boundary does not inherit macOS integrations', () {
+    const platform = UnsupportedDesktopPlatform();
+
+    expect(platform.supportsNativeKeyChannel, isFalse);
+    expect(platform.supportsMacOsInput, isFalse);
   });
 }

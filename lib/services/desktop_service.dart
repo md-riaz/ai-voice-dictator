@@ -299,6 +299,7 @@ class DesktopService {
   final DesktopPlatformBoundary _platform;
   static const _keyChannel = MethodChannel('ai_voice_dictator/keys');
   late final _user32 = DynamicLibrary.open('user32.dll');
+  int _macTarget = 0;
   bool hotkeysAvailable = false;
   late final VeloraDesktopCoordinator _desktop;
   final _window = _WindowAdapter();
@@ -346,6 +347,10 @@ class DesktopService {
     }
     if (_platform.supportsNativeKeyChannel) {
       _keyChannel.setMethodCallHandler((call) async {
+        final arguments = call.arguments;
+        if (_platform.supportsMacOsInput && arguments is Map) {
+          _macTarget = arguments['target'] as int? ?? _macTarget;
+        }
         onKeyEvent?.call(call.method);
       });
       hotkeysAvailable =
@@ -397,7 +402,7 @@ class DesktopService {
     try {
       await _keyChannel.invokeMethod<bool>('requestMicrophonePermission');
     } on MissingPluginException {
-      // Native permission requests are available only in the Windows app.
+      // Native permission requests are unavailable in tests and unsupported builds.
     } on PlatformException catch (error) {
       debugPrint('Could not request microphone permission: ${error.code}');
     }
@@ -424,13 +429,16 @@ class DesktopService {
     }
   }
 
-  int captureTarget() => _platform.supportsWindowsInput
+  int captureTarget() => _platform.supportsMacOsInput
+      ? _macTarget
+      : _platform.supportsWindowsInput
       ? _user32.lookupFunction<IntPtr Function(), int Function()>(
           'GetForegroundWindow',
         )()
       : 0;
 
   bool isAppForeground() {
+    if (_platform.supportsMacOsInput) return captureTarget() == pid;
     if (!_platform.supportsWindowsInput) {
       return _platform.assumesAppForeground;
     }
@@ -460,6 +468,19 @@ class DesktopService {
     bool allowHeldModifiers = false,
   }) async {
     if (text.isEmpty) throw StateError('No text to type.');
+    if (_platform.supportsMacOsInput) {
+      if (active?.call() == false) return;
+      final typed = await _keyChannel.invokeMethod<bool>('typeText', {
+        'text': _platform.normalizeClipboardText(text),
+        'target': target,
+      });
+      if (typed != true) {
+        throw StateError(
+          'macOS could not type the transcript into the target app.',
+        );
+      }
+      return;
+    }
     if (!_platform.supportsWindowsInput) {
       throw UnsupportedError(
         'Automatic text insertion is not available on this platform yet.',
@@ -574,6 +595,16 @@ class DesktopService {
     bool Function()? active,
   }) async {
     if (text.isEmpty) throw StateError('No text to paste.');
+    if (_platform.supportsMacOsInput) {
+      if (active?.call() == false) return;
+      final pasted = await _keyChannel.invokeMethod<bool>('pasteText', {
+        'text': _platform.normalizeClipboardText(text),
+        'target': target,
+        'restoreClipboard': restoreClipboard,
+      });
+      if (pasted != true) throw const PasteNotDispatched();
+      return;
+    }
     if (!_platform.supportsWindowsInput) {
       throw UnsupportedError(
         'Automatic text insertion is not available on this platform yet.',

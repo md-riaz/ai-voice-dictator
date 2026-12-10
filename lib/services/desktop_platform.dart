@@ -3,6 +3,7 @@ import 'dart:io';
 abstract interface class DesktopPlatformBoundary {
   bool get supportsNativeKeyChannel;
   bool get supportsWindowsInput;
+  bool get supportsMacOsInput;
   bool get supportsSingleInstance;
   bool get supportsAutoStart;
   bool get assumesAppForeground;
@@ -36,6 +37,8 @@ class WindowsDesktopPlatform implements DesktopPlatformBoundary {
   bool get supportsSingleInstance => true;
   @override
   bool get supportsWindowsInput => true;
+  @override
+  bool get supportsMacOsInput => false;
 
   @override
   String normalizeClipboardText(String text) => text
@@ -48,18 +51,20 @@ class MacOsDesktopPlatform implements DesktopPlatformBoundary {
   const MacOsDesktopPlatform();
 
   @override
-  bool get assumesAppForeground => true;
+  bool get assumesAppForeground => false;
   @override
   String get hotkeyUnavailableMessage =>
-      'Global shortcuts are not available on macOS yet. Use Playground to test recording.';
+      'Global shortcuts need Accessibility permission. Enable it in System Settings, then restart the app.';
   @override
   bool get supportsAutoStart => false;
   @override
-  bool get supportsNativeKeyChannel => false;
+  bool get supportsNativeKeyChannel => true;
   @override
   bool get supportsSingleInstance => false;
   @override
   bool get supportsWindowsInput => false;
+  @override
+  bool get supportsMacOsInput => true;
 
   @override
   String normalizeClipboardText(String text) =>
@@ -71,6 +76,10 @@ class UnsupportedDesktopPlatform extends MacOsDesktopPlatform {
 
   @override
   bool get assumesAppForeground => false;
+  @override
+  bool get supportsMacOsInput => false;
+  @override
+  bool get supportsNativeKeyChannel => false;
   @override
   String get hotkeyUnavailableMessage =>
       'Global shortcuts are not supported on this platform.';
