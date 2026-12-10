@@ -120,12 +120,14 @@ class GeminiDictationService {
     this.model = SettingsStore.defaultModel,
     this.systemPrompt,
     this.onAudit,
+    this.onModelFallback,
     this._client,
   });
   final String apiKey;
   final String model;
   final String? systemPrompt;
   final void Function(String)? onAudit;
+  final Future<void> Function(String model)? onModelFallback;
   final http.Client? _client;
   http.Client? _activeClient;
   bool _cancelled = false;
@@ -457,10 +459,12 @@ class GeminiDictationService {
               }
               _checkCancelled();
               audit('stream complete');
-              return DictationGuardrails.sanitizeResponse(
+              final text = DictationGuardrails.sanitizeResponse(
                 accumulated.toString(),
                 durationSec,
               );
+              if (model != this.model) await onModelFallback?.call(model);
+              return text;
             }
             final responseBody = streamedResponse.stream.listen(null);
             await responseBody.cancel();
@@ -533,7 +537,12 @@ class GeminiDictationService {
               final text =
                   parts?.map((part) => part['text'] as String? ?? '').join() ??
                   '';
-              return DictationGuardrails.sanitizeResponse(text, durationSec);
+              final transcript = DictationGuardrails.sanitizeResponse(
+                text,
+                durationSec,
+              );
+              if (model != this.model) await onModelFallback?.call(model);
+              return transcript;
             } on FormatException {
               throw const DictationException(
                 'invalid_response',
@@ -556,10 +565,9 @@ class GeminiDictationService {
           }
           if (response.statusCode == 503 || response.statusCode == 500) {
             if (retriedUnavailable || requests >= requestLimit) {
-              throw DictationException(
-                'api_unavailable',
-                'Gemini is temporarily unavailable (HTTP ${response.statusCode}).',
-              );
+              failure =
+                  'Gemini is temporarily unavailable (HTTP ${response.statusCode}).';
+              break;
             }
             retriedUnavailable = true;
             await waitForRetry(response.headers);

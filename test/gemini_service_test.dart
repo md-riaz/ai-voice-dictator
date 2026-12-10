@@ -425,20 +425,30 @@ void main() {
       expect(calls, 1);
     },
   );
-  test('retries HTTP 503 once without switching models', () async {
+  test('retries HTTP 503 then saves a successful fallback model', () async {
     var calls = 0;
+    String? savedModel;
     final client = MockClient((request) async {
       calls++;
-      expect(request.url.path, contains(SettingsStore.defaultModel));
-      return http.Response('', 503, headers: {'Retry-After': '1'});
+      if (calls < 3) {
+        expect(request.url.path, contains(SettingsStore.defaultModel));
+        return http.Response('', 503, headers: {'Retry-After': '1'});
+      }
+      expect(request.url.path, contains(SettingsStore.fallbackModel));
+      return http.Response(
+        '{"candidates":[{"content":{"parts":[{"text":"hello world"}]}}]}',
+        200,
+      );
     });
-    final service = GeminiDictationService('secret', client: client);
-    final stopwatch = Stopwatch()..start();
-    await expectLater(
-      service.transcribe(audio, 3),
-      throwsA(isA<DictationException>()),
+    final service = GeminiDictationService(
+      'secret',
+      client: client,
+      onModelFallback: (model) async => savedModel = model,
     );
-    expect(calls, 2);
+    final stopwatch = Stopwatch()..start();
+    expect(await service.transcribe(audio, 3), 'hello world');
+    expect(calls, 3);
+    expect(savedModel, SettingsStore.fallbackModel);
     expect(stopwatch.elapsedMilliseconds, greaterThanOrEqualTo(1000));
   });
 
