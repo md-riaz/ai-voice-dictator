@@ -296,7 +296,7 @@ class DesktopService {
   final VoidCallback onExit;
   final void Function(String)? onKeyEvent;
   static const _keyChannel = MethodChannel('ai_voice_dictator/keys');
-  final _user32 = DynamicLibrary.open('user32.dll');
+  late final _user32 = DynamicLibrary.open('user32.dll');
   bool hotkeysAvailable = false;
   late final VeloraDesktopCoordinator _desktop;
   final _window = _WindowAdapter();
