@@ -91,9 +91,9 @@ class AppModule {
       }
     }
     if (!desktop.hotkeysAvailable) {
-      errors.add('Global shortcuts could not be started. Restart the app.');
+      errors.add(desktop.hotkeyUnavailableMessage);
     }
-    if (!desktop.singleInstanceAvailable) {
+    if (desktop.singleInstanceExpected && !desktop.singleInstanceAvailable) {
       errors.add(
         'Single-instance protection is unavailable. Avoid opening another copy.',
       );
