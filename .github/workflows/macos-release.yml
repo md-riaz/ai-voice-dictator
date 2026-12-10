@@ -3,7 +3,7 @@ name: macOS release artifact
 on:
   workflow_dispatch:
   push:
-    branches: [feature/macos-support]
+    branches: [main]
     paths: [.github/workflows/macos-release.yml]
 
 permissions:
