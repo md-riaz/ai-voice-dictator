@@ -292,6 +292,18 @@ void main() {
       await store.close();
     },
   );
+  test('enabled auto-start is rewritten after the app path changes', () async {
+    SharedPreferences.setMockInitialValues({'auto_start_initialized': true});
+    final store = SettingsStore();
+    await store.initialize(databasePath: inMemoryDatabasePath);
+    var calls = 0;
+    await store.enableAutoStartByDefault((enabled) async {
+      expect(enabled, isTrue);
+      calls++;
+    }, isEnabled: () async => true);
+    expect(calls, 1);
+    await store.close();
+  });
   test('shortcut configuration is validated and persists', () async {
     SharedPreferences.setMockInitialValues({});
     final store = SettingsStore();

@@ -71,7 +71,10 @@ class AppModule {
     final errors = <String>[];
     if (desktop.autoStartAvailable) {
       try {
-        await settings.enableAutoStartByDefault(desktop.setAutoStart);
+        await settings.enableAutoStartByDefault(
+          desktop.setAutoStart,
+          isEnabled: desktop.isAutoStartEnabled,
+        );
       } catch (_) {
         errors.add('Could not enable launch at sign-in. Check Setup.');
       }
