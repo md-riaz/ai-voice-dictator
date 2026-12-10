@@ -3,6 +3,25 @@ import ApplicationServices
 import AVFoundation
 import FlutterMacOS
 
+private func writeNativeDiagnostic(_ event: String) {
+  let directory = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Logs/AI Voice Dictator", isDirectory: true)
+  let file = directory.appendingPathComponent("diagnostic.log")
+  do {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let data = Data("\(ISO8601DateFormatter().string(from: Date())) \(event)\n".utf8)
+    if FileManager.default.fileExists(atPath: file.path), let handle = try? FileHandle(forWritingTo: file) {
+      handle.seekToEndOfFile()
+      handle.write(data)
+      handle.closeFile()
+    } else {
+      try data.write(to: file)
+    }
+  } catch {
+    return
+  }
+}
+
 private let shortcutModifierFlags: CGEventFlags = [
   .maskControl, .maskCommand, .maskAlternate, .maskShift,
 ]
@@ -11,6 +30,7 @@ class MainFlutterWindow: NSWindow {
   private var desktopBridge: MacDesktopBridge?
 
   override func awakeFromNib() {
+    writeNativeDiagnostic("Native window initialization started")
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
@@ -18,6 +38,7 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     desktopBridge = MacDesktopBridge(controller: flutterViewController)
+    writeNativeDiagnostic("Flutter engine and desktop bridge initialized")
 
     super.awakeFromNib()
   }

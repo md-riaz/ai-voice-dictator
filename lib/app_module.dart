@@ -6,6 +6,7 @@ import 'dictation_controller.dart';
 import 'services/audio_service.dart';
 import 'services/desktop_service.dart';
 import 'services/dictation_service.dart';
+import 'services/diagnostic_log.dart';
 import 'services/password_guard.dart';
 import 'settings/settings_controller.dart';
 import 'settings/settings_service.dart';
@@ -24,7 +25,9 @@ class AppModule {
     List<String> launchArguments = const [],
   }) async {
     final settings = SettingsStore();
+    writeDiagnosticLog('Settings initialization started');
     await settings.initialize();
+    writeDiagnosticLog('Settings initialization completed');
     late final DictationController controller;
     late final AppModule module;
     var exiting = false;
@@ -67,7 +70,11 @@ class AppModule {
       desktop,
     );
     module = AppModule._(settings, desktop, controller);
+    writeDiagnosticLog('Desktop initialization started');
     await desktop.initialize(launchArguments: launchArguments);
+    writeDiagnosticLog(
+      'Desktop initialization completed: tray=${desktop.trayAvailable}, hotkeys=${desktop.hotkeysAvailable}',
+    );
     final errors = <String>[];
     if (desktop.autoStartAvailable) {
       try {

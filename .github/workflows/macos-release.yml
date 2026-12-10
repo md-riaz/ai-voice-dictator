@@ -41,6 +41,21 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "$app" "dist/$archive"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
 
+      - name: Smoke launch app
+        run: |
+          app="$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' -print -quit)"
+          executable="$app/Contents/MacOS/AI Voice Dictator"
+          log="$RUNNER_TEMP/ai-voice-dictator-startup.log"
+          "$executable" >"$log" 2>&1 &
+          pid=$!
+          sleep 8
+          if ! kill -0 "$pid" 2>/dev/null; then
+            cat "$log"
+            exit 1
+          fi
+          kill "$pid"
+          wait "$pid" || true
+
       - name: Upload macOS app artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -324,19 +324,21 @@ class DesktopService {
         appId: 'com.mdriaz.aivoicedictator',
         appName: 'AI Voice Dictator',
         launchArguments: launchArguments,
-        tray: const VeloraTrayConfig(iconAsset: 'assets/tray_icon.png'),
+        tray: _platform.supportsWindowsInput
+            ? const VeloraTrayConfig(iconAsset: 'assets/tray_icon.png')
+            : null,
         closeToTray: true,
         singleInstance: true,
       ),
       window: _window,
-      tray: _TrayPort(this),
+      tray: _platform.supportsWindowsInput ? _TrayPort(this) : null,
       singleInstance: _platform.supportsSingleInstance
           ? WindowsSingleInstanceAdapter()
           : null,
       autoStart: _platform.supportsAutoStart
           ? NativeApiAutoStartAdapter()
           : null,
-      power: PowerStateMonitorAdapter(),
+      power: _platform.supportsWindowsInput ? PowerStateMonitorAdapter() : null,
       storage: _storage,
     );
     await _desktop.initialize();

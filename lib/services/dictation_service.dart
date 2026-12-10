@@ -7,6 +7,7 @@ import '../guardrails.dart';
 import '../settings/settings_store.dart';
 import 'audio_service.dart';
 import 'pause_trimmer.dart';
+import 'diagnostic_log.dart';
 import 'desktop_service.dart';
 import 'gemini_service.dart';
 import 'live_transcribe_service.dart';
@@ -88,24 +89,9 @@ class DictationService {
   }
 
   final List<String> _audit = [];
-  static const _liveAuditPath = String.fromEnvironment('LIVE_AUDIT_PATH');
-  static final String diagnosticLogPath = _liveAuditPath.isNotEmpty
-      ? _liveAuditPath
-      : '${Directory.systemTemp.path}${Platform.pathSeparator}ai-voice-dictator-diagnostic.log';
   void _recordAudit(String event) {
     if (_audit.length < 500) _audit.add(event);
-    try {
-      final file = File(diagnosticLogPath);
-      if (file.existsSync() && file.lengthSync() > 512 * 1024) {
-        file.writeAsStringSync('');
-      }
-      file.writeAsStringSync(
-        '${DateTime.now().toIso8601String()} $event\n',
-        mode: FileMode.append,
-      );
-    } on FileSystemException {
-      return;
-    }
+    writeDiagnosticLog(event);
   }
 
   Future<void> start({bool translate = false}) async {

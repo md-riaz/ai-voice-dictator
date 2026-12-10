@@ -1,9 +1,14 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:velora/velora.dart';
 import 'package:velora_ui/velora_ui.dart' as ui;
 
 import 'app_module.dart';
+import 'services/diagnostic_log.dart';
 import 'settings/settings_view.dart';
 import 'ui/floating_hud.dart';
 import 'ui/store_update_alert.dart';
@@ -82,15 +87,43 @@ ThemeData buildVoiceTheme(Brightness brightness) {
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    writeDiagnosticLog(
+      'Flutter framework error',
+      error: details.exception,
+      stack: details.stack,
+    );
+    FlutterError.presentError(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    writeDiagnosticLog('Unhandled platform error', error: error, stack: stack);
+    return false;
+  };
+  await runZonedGuarded<Future<void>>(
+    () => _startApp(args),
+    (error, stack) => writeDiagnosticLog(
+      'Unhandled startup error',
+      error: error,
+      stack: stack,
+    ),
+  );
+}
+
+Future<void> _startApp(List<String> args) async {
+  writeDiagnosticLog('Application startup: ${Platform.operatingSystem}');
   final storeUpdate = checkStoreUpdate();
+  writeDiagnosticLog('Velora boot started');
   await Velora.boot(
     config: const VeloraConfig(
       appName: 'AI Voice Dictator',
       apiBaseUrl: 'https://generativelanguage.googleapis.com',
     ),
   );
+  writeDiagnosticLog('Velora boot completed');
   final module = await AppModule.create(launchArguments: args);
+  writeDiagnosticLog('App module created');
   runApp(DictatorApp(module: module, storeUpdate: storeUpdate));
+  writeDiagnosticLog('Flutter app mounted');
   if (kDebugMode ||
       !args.contains('--autostart') ||
       module.startupError != null ||
@@ -98,7 +131,9 @@ Future<void> main(List<String> args) async {
       (await module.settings.apiKey()).isEmpty) {
     await module.controller.showSettings();
   }
+  writeDiagnosticLog('Settings visibility resolved');
   await module.desktop.requestMicrophonePermission();
+  writeDiagnosticLog('Microphone permission request completed');
 }
 
 class DictatorApp extends StatelessWidget {
