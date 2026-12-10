@@ -3,6 +3,10 @@ import ApplicationServices
 import AVFoundation
 import FlutterMacOS
 
+private let shortcutModifierFlags: CGEventFlags = [
+  .maskControl, .maskCommand, .maskAlternate, .maskShift,
+]
+
 class MainFlutterWindow: NSWindow {
   private var desktopBridge: MacDesktopBridge?
 
@@ -43,7 +47,7 @@ private struct ShortcutChord {
   }
 
   func matches(flags currentFlags: CGEventFlags, keyCode currentKeyCode: CGKeyCode?) -> Bool {
-    currentFlags.intersection(.maskDeviceIndependentFlagsMask) == flags && keyCode == currentKeyCode
+    currentFlags.intersection(shortcutModifierFlags) == flags && keyCode == currentKeyCode
   }
 
   private static let keyCodes: [String: CGKeyCode] = [
@@ -157,7 +161,7 @@ private final class MacDesktopBridge {
       emit("cancel")
       return nil
     }
-    let currentFlags = event.flags.intersection(.maskDeviceIndependentFlagsMask)
+    let currentFlags = event.flags.intersection(shortcutModifierFlags)
     if type == .keyUp, swallowedKey == keyCode {
       swallowedKey = nil
       return nil
@@ -262,7 +266,7 @@ private final class MacDesktopBridge {
 
   private func targetMatches(_ value: Any?) -> Bool {
     guard let target = (value as? NSNumber)?.intValue, target != 0 else { return false }
-    return NSWorkspace.shared.frontmostApplication?.processIdentifier == target
+    return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(target)
   }
 
   private func snapshotPasteboard() -> [[NSPasteboard.PasteboardType: Data]] {
