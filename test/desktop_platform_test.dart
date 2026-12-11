@@ -15,6 +15,14 @@ DesktopService _service(DesktopPlatformBoundary platform) => DesktopService(
 );
 
 void main() {
+  test('application telemetry keeps only the executable name', () {
+    expect(
+      safeApplicationName(r'C:\Users\person\Apps\WhatsApp.exe'),
+      'WhatsApp.exe',
+    );
+    expect(safeApplicationName('/Applications/WhatsApp.app'), 'WhatsApp.app');
+  });
+
   test('macOS boundary keeps shared runtime away from Win32', () {
     final service = _service(const MacOsDesktopPlatform());
 

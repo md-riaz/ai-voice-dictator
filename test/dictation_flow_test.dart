@@ -47,6 +47,8 @@ class FlowDesktop implements DesktopService {
   bool? restoredClipboard;
   Object? pasteFailure;
   @override
+  Future<String?> targetApplication(int target) async => 'TestApp.exe';
+  @override
   Future<void> copyTranscript(String text) async {
     if (copyFails) throw StateError('Clipboard unavailable');
     copied = text;

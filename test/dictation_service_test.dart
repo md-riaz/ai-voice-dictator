@@ -103,6 +103,8 @@ class FakeDesktop implements DesktopService {
   int target = 42;
   @override
   int captureTarget() => target;
+  @override
+  Future<String?> targetApplication(int target) async => 'TestApp.exe';
   bool copyFails = false;
   bool typingFails = false;
   bool? allowedHeldModifiers;

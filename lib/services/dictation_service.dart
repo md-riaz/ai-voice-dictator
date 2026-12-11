@@ -91,6 +91,7 @@ class DictationService {
 
   final List<String> _audit = [];
   final Set<String> _reportedIssues = {};
+  String? _targetApplication;
 
   void _reportIssue(
     String code, {
@@ -103,7 +104,11 @@ class DictationService {
       code,
       error: error,
       stackTrace: stackTrace,
-      details: details,
+      details: {
+        ...details,
+        if (_targetApplication != null)
+          'target_application': _targetApplication,
+      },
       audit: _audit,
     );
   }
@@ -119,6 +124,7 @@ class DictationService {
     final generation = ++_generation;
     _audit.clear();
     _reportedIssues.clear();
+    _targetApplication = null;
     final startupClock = Stopwatch()..start();
     _recordAudit('Session started');
     _recordAudit('Recording: setup started 0ms');
@@ -158,6 +164,16 @@ class DictationService {
     } else {
       final playground = playgroundActive?.call() == true;
       final target = playground ? 0 : desktop.captureTarget();
+      if (target != 0) {
+        unawaited(
+          desktop
+              .targetApplication(target)
+              .then((application) {
+                if (generation == _generation) _targetApplication = application;
+              })
+              .catchError((Object _) {}),
+        );
+      }
       void liveAudit(String event) {
         if (generation != _generation) return;
         _recordAudit('Live +${startupClock.elapsedMilliseconds}ms $event');
@@ -588,6 +604,11 @@ class DictationService {
         final target = desktop.captureTarget();
         if (target == 0) {
           throw await clipboardFallback();
+        }
+        try {
+          _targetApplication ??= await desktop.targetApplication(target);
+        } catch (_) {
+          // Diagnostics must never block transcript delivery.
         }
         if (settings.typeText() || (!restoreClipboard && !clipboardSaved)) {
           await desktop.typeText(text, target, active: active);

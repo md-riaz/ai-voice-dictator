@@ -114,6 +114,10 @@ private final class MacDesktopBridge {
         AVCaptureDevice.requestAccess(for: .audio) { allowed in
           DispatchQueue.main.async { result(allowed) }
         }
+      case "targetApplication":
+        guard let target = call.arguments as? Int else { return result(nil) }
+        let app = NSRunningApplication(processIdentifier: pid_t(target))
+        result(app?.bundleIdentifier ?? app?.localizedName)
       case "typeText": result(self.typeText(call.arguments))
       case "pasteText": self.pasteText(call.arguments, result: result)
       case "ensureWindowVisible":

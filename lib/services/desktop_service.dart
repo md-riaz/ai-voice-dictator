@@ -20,6 +20,12 @@ String normalizeWindowsLineEndings(String text) =>
     const WindowsDesktopPlatform().normalizeClipboardText(text);
 
 @visibleForTesting
+String? safeApplicationName(String path) {
+  final name = path.trim().split(RegExp(r'[\\/]')).last.trim();
+  return name.isEmpty ? null : name;
+}
+
+@visibleForTesting
 bool isTrayActivation(nativeapi.TrayIconEvent event) =>
     event is nativeapi.TrayIconClickedEvent ||
     event is nativeapi.TrayIconDoubleClickedEvent;
@@ -300,6 +306,7 @@ class DesktopService {
   final DesktopPlatformBoundary _platform;
   static const _keyChannel = MethodChannel('ai_voice_dictator/keys');
   late final _user32 = DynamicLibrary.open('user32.dll');
+  late final _kernel32 = DynamicLibrary.open('kernel32.dll');
   int _macTarget = 0;
   bool hotkeysAvailable = false;
   late final VeloraDesktopCoordinator _desktop;
@@ -450,6 +457,58 @@ class DesktopService {
           'GetForegroundWindow',
         )()
       : 0;
+
+  Future<String?> targetApplication(int target) async {
+    if (target == 0) return null;
+    if (_platform.supportsMacOsInput) {
+      return _keyChannel.invokeMethod<String>('targetApplication', target);
+    }
+    if (!_platform.supportsWindowsInput) return null;
+    final processId = calloc<Uint32>();
+    try {
+      _user32.lookupFunction<
+        Uint32 Function(IntPtr, Pointer<Uint32>),
+        int Function(int, Pointer<Uint32>)
+      >('GetWindowThreadProcessId')(target, processId);
+      if (processId.value == 0) return null;
+      final openProcess = _kernel32
+          .lookupFunction<
+            IntPtr Function(Uint32, Int32, Uint32),
+            int Function(int, int, int)
+          >('OpenProcess');
+      final handle = openProcess(0x1000, 0, processId.value);
+      if (handle == 0) return null;
+      try {
+        final buffer = calloc<Uint16>(32768);
+        final size = calloc<Uint32>()..value = 32768;
+        try {
+          final query = _kernel32
+              .lookupFunction<
+                Int32 Function(
+                  IntPtr,
+                  Uint32,
+                  Pointer<Uint16>,
+                  Pointer<Uint32>,
+                ),
+                int Function(int, int, Pointer<Uint16>, Pointer<Uint32>)
+              >('QueryFullProcessImageNameW');
+          if (query(handle, 0, buffer, size) == 0) return null;
+          return safeApplicationName(
+            buffer.cast<Utf16>().toDartString(length: size.value),
+          );
+        } finally {
+          calloc.free(size);
+          calloc.free(buffer);
+        }
+      } finally {
+        _kernel32.lookupFunction<Int32 Function(IntPtr), int Function(int)>(
+          'CloseHandle',
+        )(handle);
+      }
+    } finally {
+      calloc.free(processId);
+    }
+  }
 
   bool isAppForeground() {
     if (_platform.supportsMacOsInput) return captureTarget() == pid;
