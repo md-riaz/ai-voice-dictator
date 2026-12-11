@@ -7,6 +7,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../services/operational_monitor.dart';
+
 int _wordCount(String text) {
   final trimmed = text.trim();
   return trimmed.isEmpty ? 0 : trimmed.split(RegExp(r'\s+')).length;
@@ -234,9 +236,14 @@ class SettingsStore {
           },
         ),
       );
-    } catch (_) {
+    } catch (error, stackTrace) {
       // Preserve an inaccessible database; dictation can continue without history.
       _database = null;
+      reportOperationalIssue(
+        retry ? 'history_database_open_retry' : 'history_database_unavailable',
+        error: error,
+        stackTrace: stackTrace,
+      );
       if (retry) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
         await _initialize(path, false);

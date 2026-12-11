@@ -11,6 +11,7 @@ import 'diagnostic_log.dart';
 import 'desktop_service.dart';
 import 'gemini_service.dart';
 import 'live_transcribe_service.dart';
+import 'operational_monitor.dart';
 import 'password_guard.dart';
 
 typedef Transcribe = Future<String> Function(
@@ -89,14 +90,35 @@ class DictationService {
   }
 
   final List<String> _audit = [];
+  final Set<String> _reportedIssues = {};
+
+  void _reportIssue(
+    String code, {
+    Object? error,
+    StackTrace? stackTrace,
+    Map<String, Object?> details = const {},
+  }) {
+    if (!_reportedIssues.add(code)) return;
+    reportOperationalIssue(
+      code,
+      error: error,
+      stackTrace: stackTrace,
+      details: details,
+      audit: _audit,
+    );
+  }
+
   void _recordAudit(String event) {
     if (_audit.length < 500) _audit.add(event);
     writeDiagnosticLog(event);
+    final issue = operationalIssueCode(event);
+    if (issue != null) _reportIssue(issue, details: {'event': event});
   }
 
   Future<void> start({bool translate = false}) async {
     final generation = ++_generation;
     _audit.clear();
+    _reportedIssues.clear();
     final startupClock = Stopwatch()..start();
     _recordAudit('Session started');
     _recordAudit('Recording: setup started 0ms');
@@ -118,7 +140,17 @@ class DictationService {
     _transcriptionLanguage = translate ? 'auto' : settings.language();
     final preview = onLivePreview;
     if (preview == null) {
-      await audio.start(deviceId: settings.deviceId());
+      try {
+        await audio.start(deviceId: settings.deviceId());
+      } catch (error, stackTrace) {
+        _reportIssue(
+          'recording_start_failed',
+          error: error,
+          stackTrace: stackTrace,
+          details: {'live_mode': false},
+        );
+        rethrow;
+      }
       await _checkCapture(generation);
       _recordAudit(
         'Recording: microphone started ${startupClock.elapsedMilliseconds}ms',
@@ -234,8 +266,14 @@ class DictationService {
             liveAudit(
               'typing #$sequence ${playground ? 'inserted' : 'dispatched'} words=$words',
             );
-          } catch (error) {
+          } catch (error, stackTrace) {
             live.deliveryFailed = true;
+            _reportIssue(
+              'live_delivery_failed',
+              error: error,
+              stackTrace: stackTrace,
+              details: {'stage': stage, 'sequence': sequence, 'words': words},
+            );
             final reason = switch (error) {
               DictationException(:final code) => code,
               StateError(:final message)
@@ -255,9 +293,14 @@ class DictationService {
         await audio.startLive((bytes) {
           if (firstAudio) {
             firstAudio = false;
-            _recordAudit(
-              'Recording: first audio captured ${startupClock.elapsedMilliseconds}ms',
-            );
+            final delayMs = startupClock.elapsedMilliseconds;
+            _recordAudit('Recording: first audio captured ${delayMs}ms');
+            if (delayMs > 1000) {
+              _reportIssue(
+                'audio_capture_start_delayed',
+                details: {'delay_ms': delayMs},
+              );
+            }
           }
           transport.add(bytes);
         }, deviceId: settings.deviceId());
@@ -266,7 +309,13 @@ class DictationService {
         _recordAudit(
           'Recording: microphone started ${startupClock.elapsedMilliseconds}ms',
         );
-      } catch (_) {
+      } catch (error, stackTrace) {
+        _reportIssue(
+          'recording_start_failed',
+          error: error,
+          stackTrace: stackTrace,
+          details: {'live_mode': true},
+        );
         transport.stop();
         if (identical(_livePreview, live)) _livePreview = null;
         rethrow;
@@ -306,7 +355,16 @@ class DictationService {
       await live?.delivery;
       _checkCancelled(generation);
       audit('live queue complete');
-    } catch (_) {
+    } catch (error, stackTrace) {
+      _reportIssue(
+        'recording_finish_failed',
+        error: error,
+        stackTrace: stackTrace,
+        details: {
+          'live_mode': live != null,
+          if (recording != null) 'duration_ms': recording.durationMs,
+        },
+      );
       live?.transport.stop();
       if (generation == _generation) {
         _finishingLive = null;
@@ -318,6 +376,7 @@ class DictationService {
       rethrow;
     }
     if (recording == null) {
+      _reportIssue('audio_empty', details: {'live_mode': live != null});
       throw const DictationException(
         'audio_empty',
         'No audio captured. Wait for “Speak now”, then try again.',
@@ -487,8 +546,13 @@ class DictationService {
           technicalDetails: List.of(_audit),
           mode: _translate ? 'translate' : 'dictate',
         );
-      } catch (_) {
+      } catch (error, stackTrace) {
         if (generation == _generation) historySaveFailed = true;
+        _reportIssue(
+          'history_save_failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
       }
       _checkCancelled(generation);
       audit('history attempted');
@@ -540,8 +604,28 @@ class DictationService {
           }
         }
       }
-    } catch (error) {
+    } catch (error, stackTrace) {
       audit('delivery or processing failed: ${error.runtimeType}');
+      final code = error is DictationException
+          ? error.code
+          : 'dictation_processing_failed';
+      if (!const {
+        'cancelled',
+        'password_field',
+        'key_missing',
+      }.contains(code)) {
+        _reportIssue(
+          code,
+          error: error,
+          stackTrace: stackTrace,
+          details: {
+            'live_mode': live != null,
+            'live_failed': live?.transport.failed ?? false,
+            'delivery_failed': live?.deliveryFailed ?? false,
+            'duration_ms': recording.durationMs,
+          },
+        );
+      }
       rethrow;
     } finally {
       if (generation == _generation) {
@@ -552,8 +636,13 @@ class DictationService {
       if (historyId != null && generation == _generation) {
         try {
           await settings.updateTechnicalDetails(historyId, List.of(_audit));
-        } catch (_) {
+        } catch (error, stackTrace) {
           if (generation == _generation) historySaveFailed = true;
+          _reportIssue(
+            'history_details_update_failed',
+            error: error,
+            stackTrace: stackTrace,
+          );
         }
       }
       if (await recording.file.exists()) await recording.file.delete();

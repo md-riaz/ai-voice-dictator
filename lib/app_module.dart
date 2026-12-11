@@ -7,6 +7,7 @@ import 'services/audio_service.dart';
 import 'services/desktop_service.dart';
 import 'services/dictation_service.dart';
 import 'services/diagnostic_log.dart';
+import 'services/operational_monitor.dart';
 import 'services/password_guard.dart';
 import 'settings/settings_controller.dart';
 import 'settings/settings_service.dart';
@@ -82,7 +83,12 @@ class AppModule {
           desktop.setAutoStart,
           isEnabled: desktop.isAutoStartEnabled,
         );
-      } catch (_) {
+      } catch (error, stackTrace) {
+        reportOperationalIssue(
+          'autostart_setup_failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
         errors.add('Could not enable launch at sign-in. Check Setup.');
       }
     }
@@ -93,14 +99,21 @@ class AppModule {
           settings.translationShortcut(),
           settings.handsFreeKey(),
         );
-      } catch (_) {
+      } catch (error, stackTrace) {
+        reportOperationalIssue(
+          'shortcut_registration_failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
         desktop.hotkeysAvailable = false;
       }
     }
     if (!desktop.hotkeysAvailable) {
+      reportOperationalIssue('shortcut_unavailable');
       errors.add(desktop.hotkeyUnavailableMessage);
     }
     if (desktop.singleInstanceExpected && !desktop.singleInstanceAvailable) {
+      reportOperationalIssue('single_instance_unavailable');
       errors.add(
         'Single-instance protection is unavailable. Avoid opening another copy.',
       );

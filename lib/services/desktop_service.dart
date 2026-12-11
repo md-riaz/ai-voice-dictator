@@ -14,6 +14,7 @@ import 'package:window_manager/legacy.dart';
 import 'package:velora_desktop/velora_desktop.dart';
 
 import 'desktop_platform.dart';
+import 'operational_monitor.dart';
 
 String normalizeWindowsLineEndings(String text) =>
     const WindowsDesktopPlatform().normalizeClipboardText(text);
@@ -313,8 +314,13 @@ class DesktopService {
         const WindowOptions(skipTaskbar: true),
       );
       await windowManager.hide();
-    } catch (error) {
-      debugPrint('Could not prepare the desktop window: $error');
+    } catch (error, stackTrace) {
+      reportOperationalIssue(
+        'desktop_window_prepare_failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      debugPrint('Could not prepare the desktop window: ${error.runtimeType}');
     }
     _storage = SharedPreferencesStorageAdapter(
       await SharedPreferences.getInstance(),
@@ -405,7 +411,13 @@ class DesktopService {
       await _keyChannel.invokeMethod<bool>('requestMicrophonePermission');
     } on MissingPluginException {
       // Native permission requests are unavailable in tests and unsupported builds.
-    } on PlatformException catch (error) {
+    } on PlatformException catch (error, stackTrace) {
+      reportOperationalIssue(
+        'microphone_permission_request_failed',
+        error: error,
+        stackTrace: stackTrace,
+        details: {'platform_code': error.code},
+      );
       debugPrint('Could not request microphone permission: ${error.code}');
     }
   }
@@ -715,8 +727,13 @@ class DesktopService {
   Future<void> showSettings() async {
     try {
       await _window.retryAttach();
-    } catch (error) {
-      debugPrint('Could not attach the desktop window: $error');
+    } catch (error, stackTrace) {
+      reportOperationalIssue(
+        'desktop_window_attach_failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      debugPrint('Could not attach the desktop window: ${error.runtimeType}');
     }
     await windowManager.setTitleBarStyle(TitleBarStyle.normal);
     await windowManager.setBackgroundColor(Colors.white);

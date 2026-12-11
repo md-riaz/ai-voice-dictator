@@ -9,6 +9,7 @@ import 'services/desktop_service.dart';
 import 'services/dictation_service.dart';
 import 'services/gemini_service.dart';
 import 'services/live_transcribe_service.dart';
+import 'services/operational_monitor.dart';
 import 'settings/settings_store.dart';
 import 'ui/floating_hud.dart';
 
@@ -253,7 +254,12 @@ class DictationController extends VeloraController {
                 ((amplitude.current + 60) / 60).clamp(0.0, 1.0),
               );
             }
-          } catch (_) {
+          } catch (error, stackTrace) {
+            reportOperationalIssue(
+              'audio_level_unavailable',
+              error: error,
+              stackTrace: stackTrace,
+            );
             // Audio level is optional; recording must continue if unavailable.
           } finally {
             _readingLevel = false;
@@ -304,15 +310,31 @@ class DictationController extends VeloraController {
               : const Duration(milliseconds: 1200),
         );
       }
-    } catch (e) {
+    } catch (e, stackTrace) {
       if (_cancelRequested) {
         await desktop.setRecording(false);
         await desktop.hideHud();
         return;
       }
-      debugPrint(
-        'Dictation failed: ${e is DictationException ? e.code : e.runtimeType}',
-      );
+      final issueCode = e is DictationException
+          ? e.code
+          : 'dictation_controller_failed';
+      if (!const {
+        'cancelled',
+        'password_field',
+        'key_missing',
+      }.contains(issueCode)) {
+        reportOperationalIssue(
+          issueCode,
+          error: e,
+          stackTrace: stackTrace,
+          details: {
+            'duration_seconds': seconds.value,
+            'live_mode': dictation.onLivePreview != null,
+          },
+        );
+      }
+      debugPrint('Dictation failed: $issueCode');
       _mode = null;
       recording.value = false;
       _timer?.cancel();
@@ -355,7 +377,12 @@ class DictationController extends VeloraController {
           .timeout(const Duration(milliseconds: 250));
       if (_cancelRequested) return;
       await desktop.showHud().timeout(const Duration(milliseconds: 250));
-    } catch (error) {
+    } catch (error, stackTrace) {
+      reportOperationalIssue(
+        'preparing_overlay_unavailable',
+        error: error,
+        stackTrace: stackTrace,
+      );
       debugPrint('Preparing overlay unavailable: ${error.runtimeType}');
     }
   }
