@@ -60,6 +60,7 @@ dependencies:
   ffi: ^2.2.0
   nativeapi: ^0.5.10
   nativeapi_flutter: ^0.5.10
+  sentry_flutter: ^10.8.0
 
 dev_dependencies:
   flutter_test:

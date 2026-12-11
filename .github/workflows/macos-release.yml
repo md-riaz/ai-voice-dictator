@@ -22,12 +22,14 @@ jobs:
           cache: true
 
       - name: Validate and build
+        env:
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
         run: |
           flutter pub get
           flutter analyze --no-pub
           dart run custom_lint
           flutter test --no-pub
-          flutter build macos --release --no-pub
+          flutter build macos --release --no-pub --dart-define=SENTRY_DSN="$SENTRY_DSN"
 
       - name: Package app bundle
         id: package
