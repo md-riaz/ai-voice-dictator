@@ -281,6 +281,21 @@ class PasteNotDispatched implements Exception {
   const PasteNotDispatched();
 }
 
+@visibleForTesting
+VeloraDesktopConfig desktopConfigForPlatform(
+  DesktopPlatformBoundary platform,
+  List<String> launchArguments,
+) => VeloraDesktopConfig(
+  appId: 'com.mdriaz.aivoicedictator',
+  appName: 'AI Voice Dictator',
+  launchArguments: launchArguments,
+  tray: platform.supportsWindowsInput
+      ? const VeloraTrayConfig(iconAsset: 'assets/tray_icon.png')
+      : null,
+  closeToTray: platform.supportsWindowsInput,
+  singleInstance: true,
+);
+
 class DesktopService {
   DesktopService({
     required this.onHotkey,
@@ -333,16 +348,7 @@ class DesktopService {
       await SharedPreferences.getInstance(),
     );
     _desktop = VeloraDesktopCoordinator(
-      config: VeloraDesktopConfig(
-        appId: 'com.mdriaz.aivoicedictator',
-        appName: 'AI Voice Dictator',
-        launchArguments: launchArguments,
-        tray: _platform.supportsWindowsInput
-            ? const VeloraTrayConfig(iconAsset: 'assets/tray_icon.png')
-            : null,
-        closeToTray: true,
-        singleInstance: true,
-      ),
+      config: desktopConfigForPlatform(_platform, launchArguments),
       window: _window,
       tray: _platform.supportsWindowsInput ? _TrayPort(this) : null,
       singleInstance: _platform.supportsSingleInstance
