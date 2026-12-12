@@ -30,6 +30,32 @@ bool isTrayActivation(nativeapi.TrayIconEvent event) =>
     event is nativeapi.TrayIconClickedEvent ||
     event is nativeapi.TrayIconDoubleClickedEvent;
 
+const _microphoneDiagnosticKeys = {
+  'permission_result',
+  'permission_result_code',
+  'package_identity',
+  'package_identity_status_code',
+  'package_status',
+  'package_status_hresult',
+  'native_hresult',
+  'native_hresult_decimal',
+};
+
+@visibleForTesting
+Map<String, Object?> microphonePermissionDiagnostics(Object? value) {
+  if (value is! Map) return const {};
+  return {
+    for (final entry in value.entries)
+      if (entry.key is String &&
+          _microphoneDiagnosticKeys.contains(entry.key) &&
+          (entry.value == null ||
+              entry.value is String ||
+              entry.value is num ||
+              entry.value is bool))
+        entry.key as String: entry.value,
+  };
+}
+
 class _TrayPort implements VeloraDesktopTrayPort {
   _TrayPort(this.owner);
   final DesktopService owner;
@@ -415,7 +441,15 @@ class DesktopService {
   Future<void> requestMicrophonePermission() async {
     if (!_platform.supportsNativeKeyChannel) return;
     try {
-      await _keyChannel.invokeMethod<bool>('requestMicrophonePermission');
+      final result = await _keyChannel.invokeMethod<Object?>(
+        'requestMicrophonePermission',
+      );
+      if (result is Map && result['allowed'] != true) {
+        reportOperationalIssue(
+          'microphone_permission_not_allowed',
+          details: microphonePermissionDiagnostics(result),
+        );
+      }
     } on MissingPluginException {
       // Native permission requests are unavailable in tests and unsupported builds.
     } on PlatformException catch (error, stackTrace) {
@@ -423,7 +457,10 @@ class DesktopService {
         'microphone_permission_request_failed',
         error: error,
         stackTrace: stackTrace,
-        details: {'platform_code': error.code},
+        details: {
+          'platform_code': error.code,
+          ...microphonePermissionDiagnostics(error.details),
+        },
       );
       debugPrint('Could not request microphone permission: ${error.code}');
     }

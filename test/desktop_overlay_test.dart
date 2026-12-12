@@ -45,13 +45,39 @@ void main() {
       isFalse,
     );
   });
+  test('keeps only safe microphone permission diagnostics', () {
+    expect(
+      microphonePermissionDiagnostics({
+        'permission_result': 'denied_by_system',
+        'permission_result_code': 0,
+        'package_identity': 'packaged',
+        'package_identity_status_code': 122,
+        'package_status': 'ok',
+        'native_hresult': '0x80070005',
+        'native_hresult_decimal': -2147024891,
+        'unexpected_private_value': 'must not be reported',
+        'nested': {'ignored': true},
+      }),
+      {
+        'permission_result': 'denied_by_system',
+        'permission_result_code': 0,
+        'package_identity': 'packaged',
+        'package_identity_status_code': 122,
+        'package_status': 'ok',
+        'native_hresult': '0x80070005',
+        'native_hresult_decimal': -2147024891,
+      },
+    );
+  });
   test('overlay updates, shows and hides through the native channel', () async {
     const channel = MethodChannel('ai_voice_dictator/keys');
     final calls = <MethodCall>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
           calls.add(call);
-          return null;
+          return call.method == 'requestMicrophonePermission'
+              ? {'allowed': true, 'permission_result': 'allowed'}
+              : null;
         });
     addTearDown(
       () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

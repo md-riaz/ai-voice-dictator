@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cassert>
 #include <algorithm>
+#include <cstdio>
 #include <gdiplus.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
@@ -19,6 +20,66 @@
 
 namespace {
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> keys;
+
+std::string HResultHex(int32_t value) {
+  char buffer[11] = {};
+  std::snprintf(buffer, sizeof(buffer), "0x%08lX",
+                static_cast<unsigned long>(value));
+  return buffer;
+}
+
+flutter::EncodableMap PackageDiagnostics() {
+  flutter::EncodableMap details;
+  UINT32 length = 0;
+  const auto identity_status = GetCurrentPackageFullName(&length, nullptr);
+  details[flutter::EncodableValue("package_identity_status_code")] =
+      flutter::EncodableValue(static_cast<int64_t>(identity_status));
+  if (identity_status == APPMODEL_ERROR_NO_PACKAGE) {
+    details[flutter::EncodableValue("package_identity")] =
+        flutter::EncodableValue("unpackaged");
+    details[flutter::EncodableValue("package_status")] =
+        flutter::EncodableValue("not_applicable");
+  } else if (identity_status == ERROR_INSUFFICIENT_BUFFER) {
+    details[flutter::EncodableValue("package_identity")] =
+        flutter::EncodableValue("packaged");
+    try {
+      const auto status = winrt::Windows::ApplicationModel::Package::Current().Status();
+      details[flutter::EncodableValue("package_status")] =
+          flutter::EncodableValue(status.VerifyIsOK() ? "ok" : "not_ok");
+    } catch (const winrt::hresult_error& error) {
+      details[flutter::EncodableValue("package_status")] =
+          flutter::EncodableValue("query_failed");
+      details[flutter::EncodableValue("package_status_hresult")] =
+          flutter::EncodableValue(HResultHex(error.code().value));
+    }
+  } else {
+    details[flutter::EncodableValue("package_identity")] =
+        flutter::EncodableValue("unknown");
+    details[flutter::EncodableValue("package_status")] =
+        flutter::EncodableValue("unknown");
+  }
+  return details;
+}
+
+const char* PermissionStatusName(
+    winrt::Windows::Security::Authorization::AppCapabilityAccess::
+        AppCapabilityAccessStatus status) {
+  using winrt::Windows::Security::Authorization::AppCapabilityAccess::
+      AppCapabilityAccessStatus;
+  switch (status) {
+    case AppCapabilityAccessStatus::DeniedBySystem:
+      return "denied_by_system";
+    case AppCapabilityAccessStatus::NotDeclaredByApp:
+      return "not_declared_by_app";
+    case AppCapabilityAccessStatus::DeniedByUser:
+      return "denied_by_user";
+    case AppCapabilityAccessStatus::UserPromptRequired:
+      return "user_prompt_required";
+    case AppCapabilityAccessStatus::Allowed:
+      return "allowed";
+  }
+  return "unknown";
+}
 
 winrt::fire_and_forget RunStoreUpdate(
     HWND window, bool install,
@@ -81,14 +142,28 @@ winrt::fire_and_forget RunStoreUpdate(
 
 winrt::fire_and_forget RequestMicrophonePermission(
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  auto details = PackageDiagnostics();
   try {
     using namespace winrt::Windows::Security::Authorization::AppCapabilityAccess;
     const auto status = co_await AppCapability::Create(L"microphone").RequestAccessAsync();
     if (keys) {
-      result->Success(flutter::EncodableValue(status == AppCapabilityAccessStatus::Allowed));
+      details[flutter::EncodableValue("allowed")] = flutter::EncodableValue(
+          status == AppCapabilityAccessStatus::Allowed);
+      details[flutter::EncodableValue("permission_result")] =
+          flutter::EncodableValue(PermissionStatusName(status));
+      details[flutter::EncodableValue("permission_result_code")] =
+          flutter::EncodableValue(static_cast<int32_t>(status));
+      result->Success(flutter::EncodableValue(details));
     }
-  } catch (const winrt::hresult_error&) {
-    if (keys) result->Error("microphone_permission_failed");
+  } catch (const winrt::hresult_error& error) {
+    if (keys) {
+      details[flutter::EncodableValue("native_hresult")] =
+          flutter::EncodableValue(HResultHex(error.code().value));
+      details[flutter::EncodableValue("native_hresult_decimal")] =
+          flutter::EncodableValue(static_cast<int64_t>(error.code().value));
+      result->Error("microphone_permission_failed", "",
+                    flutter::EncodableValue(details));
+    }
   }
 }
 
