@@ -6,6 +6,7 @@ import 'package:ai_voice_dictator/settings/settings_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:velora_ui/velora_ui.dart' as ui;
 import 'package:ai_voice_dictator/settings/settings_view.dart';
 import 'package:record/record.dart';
@@ -229,6 +230,30 @@ void main() {
     expect(controller.pageError, isNotNull);
   });
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('shows the installed app version in the navigation rail', (
+    tester,
+  ) async {
+    PackageInfo.setMockInitialValues(
+      appName: 'AI Voice Dictator',
+      packageName: 'ai_voice_dictator',
+      version: '1.0.25',
+      buildNumber: '26',
+      buildSignature: '',
+    );
+    final controller = SettingsController(
+      store: FakeSettings(),
+      service: FakeSettingsService(),
+      onShortcutChanged: (_, _, _) async {},
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: _testTheme(),
+        home: SettingsView(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('v1.0.25\nbuild 26'), findsOneWidget);
+  });
   test(
     'launch at sign-in reflects system state and handles failed changes',
     () async {

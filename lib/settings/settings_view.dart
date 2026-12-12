@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:velora_ui/velora_ui.dart';
 
@@ -30,6 +31,7 @@ class SettingsView extends StatefulWidget {
 
 class _SettingsViewState extends State<SettingsView> {
   final _playground = TextEditingController();
+  final _packageInfo = PackageInfo.fromPlatform();
   int _page = 0;
   bool _setupPageChosen = false;
   bool _wasSetupRequired = false;
@@ -288,6 +290,28 @@ class _SettingsViewState extends State<SettingsView> {
                           label: 'Setup',
                         ),
                       ],
+                      trailing: FutureBuilder<PackageInfo>(
+                        future: _packageInfo,
+                        builder: (context, snapshot) {
+                          final info = snapshot.data;
+                          if (info == null) return const SizedBox.shrink();
+                          return Tooltip(
+                            message:
+                                'AI Voice Dictator ${info.version} (${info.buildNumber})',
+                            child: Semantics(
+                              label:
+                                  'App version ${info.version}, build ${info.buildNumber}',
+                              child: Text(
+                                'v${info.version}\nbuild ${info.buildNumber}',
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                       selectedIndex: _page,
                       onDestinationSelected: (value) {
                         if (controller.needsSetup && value != 3) return;
@@ -351,7 +375,8 @@ class _SettingsViewState extends State<SettingsView> {
                               StoreUpdateAlert(
                                 update: storeUpdate,
                                 canInstall: () =>
-                                    widget.dictation?.canStartStoreUpdate ?? true,
+                                    widget.dictation?.canStartStoreUpdate ??
+                                    true,
                               ),
                             if (controller.pageError != null) ...[
                               Semantics(
