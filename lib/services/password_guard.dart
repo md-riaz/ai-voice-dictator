@@ -3,9 +3,26 @@ import 'dart:ffi';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/services.dart';
 import 'package:win32/win32.dart' as win;
 
 enum PasswordFieldStatus { password, other, unknown }
+
+Future<PasswordFieldStatus> checkMacOsPasswordField() async {
+  try {
+    final result = await const MethodChannel('ai_voice_dictator/keys')
+        .invokeMethod<String>('focusedFieldStatus');
+    return switch (result) {
+      'password' => PasswordFieldStatus.password,
+      'other' => PasswordFieldStatus.other,
+      _ => PasswordFieldStatus.unknown,
+    };
+  } on PlatformException {
+    return PasswordFieldStatus.unknown;
+  } on MissingPluginException {
+    return PasswordFieldStatus.unknown;
+  }
+}
 
 // One in-flight query prevents unbounded isolates when an accessibility provider hangs.
 class PasswordGuard {

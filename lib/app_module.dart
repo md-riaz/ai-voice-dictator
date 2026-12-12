@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:window_manager/legacy.dart';
 
@@ -61,7 +62,11 @@ class AppModule {
         settings,
         AudioService(),
         desktop,
-        passwordCheck: passwordGuard.check,
+        passwordCheck: Platform.isMacOS
+            ? checkMacOsPasswordField
+            : Platform.isWindows
+            ? passwordGuard.check
+            : () async => PasswordFieldStatus.unknown,
         canPaste: () => controller.canPaste,
         playgroundActive: () => controller.playgroundActive,
         insertPlayground: (text) =>

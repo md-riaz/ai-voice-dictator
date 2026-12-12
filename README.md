@@ -128,6 +128,10 @@ flutter run -d windows --no-pub "--dart-define=LIVE_AUDIT_PATH=$audit"
 
 The app also keeps a bounded privacy-safe diagnostic log at `%TEMP%\ai-voice-dictator-diagnostic.log`, including modifier state, target-window changes, and `SendInput` counts. In Playground, speak, pause, then speak again a few times. The log records setup, retries, pause finalization, response flags, and fallback timings, not audio, transcript text, window titles, or API keys. A drain timeout with `socketState=1` means the socket was still open; check `waitingFor` and the preceding `drain frame` lines to see which completion condition was missing. To follow the file from another PowerShell session, use `Get-Content -LiteralPath <log-path> -Wait` after the first attempt creates it. Delete the temporary log when done.
 
+On macOS, enable Accessibility permission for the app in System Settings. Dictation is blocked if the focused field cannot be verified or is a secure text field; some applications may not expose a verifiable text field. The native floating HUD is not yet implemented on macOS.
+
+On macOS, the default diagnostic log is `~/Library/Logs/AI Voice Dictator/diagnostic.log`. After reproducing a problem, run `tail -n 80 "$HOME/Library/Logs/AI Voice Dictator/diagnostic.log"` to inspect the latest shortcut events, startup stages, and error types. Review the log before sharing it; do not share API keys, transcripts, or recordings.
+
 ## Use
 
 On first launch, open Setup, save a Gemini API key, and select and test a microphone. Home includes a playground: click its text box before dictating. Hold Ctrl+Win to dictate and release to finish. With Live transcription on, confirmed phrases are sent as Unicode input while the shortcut remains held. Hold Ctrl+Win+Alt to translate, or press Ctrl+Win+Space to start or finish hands-free. Esc cancels recording or processing. A separate non-activating overlay shows progress while the main window stays open. Use the close button or tray menu to keep the app in the system tray, reopen it, pause/resume, or exit.

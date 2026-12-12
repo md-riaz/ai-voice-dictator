@@ -118,6 +118,11 @@ private final class MacDesktopBridge {
         guard let target = call.arguments as? Int else { return result(nil) }
         let app = NSRunningApplication(processIdentifier: pid_t(target))
         result(app?.bundleIdentifier ?? app?.localizedName)
+      case "focusedFieldStatus":
+        DispatchQueue.global(qos: .userInitiated).async {
+          let status = self.focusedFieldStatus()
+          DispatchQueue.main.async { result(status) }
+        }
       case "typeText": result(self.typeText(call.arguments))
       case "pasteText": self.pasteText(call.arguments, result: result)
       case "ensureWindowVisible":
@@ -133,6 +138,35 @@ private final class MacDesktopBridge {
   deinit {
     if let source = runLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
     if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
+  }
+
+  private func focusedFieldStatus() -> String {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return "unknown" }
+    let pid = app.processIdentifier
+    let application = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(application, 2)
+    var focused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+          let focused, CFGetTypeID(focused) == AXUIElementGetTypeID()
+    else { return "unknown" }
+    let element = focused as! AXUIElement
+    AXUIElementSetMessagingTimeout(element, 2)
+    var role: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success,
+          let role = role as? String
+    else { return "unknown" }
+    var subrole: CFTypeRef?
+    let subroleResult = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+    guard subroleResult == .success || subroleResult == .attributeUnsupported || subroleResult == .noValue,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    else { return "unknown" }
+    if role == "AXSecureTextField" || (subrole as? String) == "AXSecureTextField" {
+      return "password"
+    }
+    guard role == "AXTextField" || role == "AXTextArea" || role == "AXSearchField" || role == "AXComboBox" else {
+      return "unknown"
+    }
+    return "other"
   }
 
   private func startEventTap(prompt: Bool) -> Bool {

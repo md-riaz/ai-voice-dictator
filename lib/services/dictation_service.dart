@@ -128,10 +128,14 @@ class DictationService {
     final startupClock = Stopwatch()..start();
     _recordAudit('Session started');
     _recordAudit('Recording: setup started 0ms');
+    _recordAudit('Recording: focus check started');
     await _checkPasswordField();
+    _recordAudit('Recording: focus check completed');
     _checkCancelled(generation);
     historySaveFailed = false;
+    _recordAudit('Recording: API key lookup started');
     final key = await settings.apiKey();
+    _recordAudit('Recording: API key lookup completed');
     _checkCancelled(generation);
     if (key.isEmpty) {
       throw const DictationException(
