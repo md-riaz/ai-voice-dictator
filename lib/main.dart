@@ -106,31 +106,40 @@ Future<void> main(List<String> args) async {
 }
 
 Future<void> _runApplication(List<String> args) async {
-  WidgetsFlutterBinding.ensureInitialized();
-  final sentryFlutterError = FlutterError.onError;
-  FlutterError.onError = (details) {
-    writeDiagnosticLog(
-      'Flutter framework error',
-      error: details.exception,
-      stack: details.stack,
-    );
-    if (sentryFlutterError != null) {
-      sentryFlutterError(details);
-    } else {
-      FlutterError.presentError(details);
-    }
-  };
-  final sentryPlatformError = PlatformDispatcher.instance.onError;
-  PlatformDispatcher.instance.onError = (error, stack) {
-    writeDiagnosticLog('Unhandled platform error', error: error, stack: stack);
-    return sentryPlatformError?.call(error, stack) ?? false;
-  };
-  await runZonedGuarded<Future<void>>(() => _startApp(args), (error, stack) {
-    writeDiagnosticLog('Unhandled startup error', error: error, stack: stack);
-    if (_sentryDsn.isNotEmpty) {
-      unawaited(Sentry.captureException(error, stackTrace: stack));
-    }
-  });
+  await runZonedGuarded<Future<void>>(
+    () async {
+      WidgetsFlutterBinding.ensureInitialized();
+      final sentryFlutterError = FlutterError.onError;
+      FlutterError.onError = (details) {
+        writeDiagnosticLog(
+          'Flutter framework error',
+          error: details.exception,
+          stack: details.stack,
+        );
+        if (sentryFlutterError != null) {
+          sentryFlutterError(details);
+        } else {
+          FlutterError.presentError(details);
+        }
+      };
+      final sentryPlatformError = PlatformDispatcher.instance.onError;
+      PlatformDispatcher.instance.onError = (error, stack) {
+        writeDiagnosticLog(
+          'Unhandled platform error',
+          error: error,
+          stack: stack,
+        );
+        return sentryPlatformError?.call(error, stack) ?? false;
+      };
+      await _startApp(args);
+    },
+    (error, stack) {
+      writeDiagnosticLog('Unhandled startup error', error: error, stack: stack);
+      if (_sentryDsn.isNotEmpty) {
+        unawaited(Sentry.captureException(error, stackTrace: stack));
+      }
+    },
+  );
 }
 
 Future<void> _startApp(List<String> args) async {

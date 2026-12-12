@@ -142,7 +142,11 @@ class SettingsStore {
   static bool validModel(String value) =>
       RegExp(r'^[a-z0-9][a-z0-9.-]{0,99}$').hasMatch(value);
   SettingsStore({FlutterSecureStorage? secureStorage})
-    : _secure = secureStorage ?? const FlutterSecureStorage();
+    : _secure =
+          secureStorage ??
+          const FlutterSecureStorage(
+            mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+          );
   final FlutterSecureStorage _secure;
   String? _cachedApiKey;
   late SharedPreferences _prefs;
