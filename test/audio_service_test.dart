@@ -32,6 +32,20 @@ Uint8List wav({bool silent = false}) {
 }
 
 void main() {
+  test(
+    'recreates a missing recording directory before opening PCM output',
+    () async {
+      final root = await Directory.systemTemp.createTemp('recording_dir_test_');
+      addTearDown(() => root.delete(recursive: true));
+      final directory = Directory('${root.path}/missing/nested');
+      final file = await createRecordingFile(directory);
+      final sink = file.openWrite();
+      sink.add([0, 1]);
+      await sink.close();
+      expect(await file.readAsBytes(), [0, 1]);
+    },
+  );
+
   test('finalizes a live WAV past the inline request limit in place', () async {
     final directory = await Directory.systemTemp.createTemp('live_wav_');
     addTearDown(() => directory.delete(recursive: true));

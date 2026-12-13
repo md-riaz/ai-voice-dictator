@@ -84,8 +84,64 @@ private struct ShortcutChord {
   ]
 }
 
+private final class HudView: NSView {
+  var state = "preparing" { didSet { needsDisplay = true } }
+  var text = "" { didSet { needsDisplay = true } }
+  var level = 0.0 { didSet { needsDisplay = true } }
+  var animationAngle = 30.0 { didSet { needsDisplay = true } }
+
+  override func draw(_ dirtyRect: NSRect) {
+    let background = NSColor(srgbRed: 248 / 255, green: 250 / 255, blue: 252 / 255, alpha: 1)
+    let border = NSColor(srgbRed: 199 / 255, green: 210 / 255, blue: 254 / 255, alpha: 1)
+    let foreground = NSColor(srgbRed: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 1)
+    let accent: NSColor
+    switch state {
+    case "success": accent = NSColor(srgbRed: 16 / 255, green: 185 / 255, blue: 129 / 255, alpha: 1)
+    case "error": accent = NSColor(srgbRed: 245 / 255, green: 158 / 255, blue: 11 / 255, alpha: 1)
+    default: accent = NSColor(srgbRed: 79 / 255, green: 70 / 255, blue: 229 / 255, alpha: 1)
+    }
+    let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 16, yRadius: 16)
+    background.setFill(); shape.fill()
+    border.setStroke(); shape.lineWidth = 1; shape.stroke()
+    accent.setStroke()
+    let icon = NSBezierPath()
+    icon.lineWidth = 3
+    icon.lineCapStyle = .round
+    let mid = bounds.midY
+    switch state {
+    case "listening":
+      for (index, height) in [3.0, 6, 10, 6, 3].enumerated() {
+        let h = 1 + floor(height * level)
+        let x = 20 + CGFloat(index * 5)
+        icon.move(to: NSPoint(x: x, y: mid - h)); icon.line(to: NSPoint(x: x, y: mid + h))
+      }
+    case "success":
+      icon.move(to: NSPoint(x: 20, y: mid)); icon.line(to: NSPoint(x: 26, y: mid - 6)); icon.line(to: NSPoint(x: 40, y: mid + 8))
+    case "preparing", "writing":
+      icon.appendArc(withCenter: NSPoint(x: 30, y: mid), radius: 10, startAngle: animationAngle, endAngle: animationAngle + 270, clockwise: false)
+    default:
+      icon.move(to: NSPoint(x: 30, y: mid + 8)); icon.line(to: NSPoint(x: 30, y: mid - 3))
+      icon.move(to: NSPoint(x: 30, y: mid - 9)); icon.line(to: NSPoint(x: 30, y: mid - 10))
+    }
+    icon.stroke()
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.lineBreakMode = state == "listening" ? .byTruncatingHead : .byTruncatingTail
+    let font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: foreground, .paragraphStyle: paragraph]
+    let textHeight = font.ascender - font.descender + font.leading
+    (text as NSString).draw(in: NSRect(x: 55, y: (bounds.height - textHeight) / 2, width: bounds.width - 71, height: textHeight + 3), withAttributes: attrs)
+  }
+}
+
 private final class MacDesktopBridge {
   private let channel: FlutterMethodChannel
+  private var hudPanel: NSPanel?
+  private var hudView: HudView?
+  private var hudTimer: Timer?
+  private var hudState = "preparing"
+  private var hudMessage = ""
+  private var hudSeconds = 0
+  private var hudLevel = 0.0
   private var eventTap: CFMachPort?
   private var runLoopSource: CFRunLoopSource?
   private var holdChord: ShortcutChord?
@@ -129,15 +185,96 @@ private final class MacDesktopBridge {
         controller?.view.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         result(nil)
-      case "updateHud", "updateHudLevel", "showHud", "hideHud": result(nil)
+      case "updateHud":
+        if let values = call.arguments as? [String: Any] {
+          self.hudState = values["state"] as? String ?? "error"
+          if self.hudState != "listening" { self.hudLevel = 0 }
+          self.hudMessage = values["message"] as? String ?? ""
+          self.hudSeconds = max(0, values["seconds"] as? Int ?? 0)
+          self.refreshHud()
+          if self.hudPanel?.isVisible == true { self.showHud() }
+        }
+        result(nil)
+      case "updateHudLevel":
+        if let values = call.arguments as? [String: Any],
+           let level = values["level"] as? Double, level.isFinite {
+          self.hudLevel = min(1, max(0, level))
+          if self.hudState == "listening" { self.refreshHud() }
+        }
+        result(nil)
+      case "showHud": self.showHud(); result(nil)
+      case "hideHud":
+        self.hudPanel?.orderOut(nil)
+        self.updateHudAnimation()
+        result(nil)
       default: result(FlutterMethodNotImplemented)
       }
     }
   }
 
   deinit {
+    hudTimer?.invalidate()
     if let source = runLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
     if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
+  }
+
+  private func showHud() {
+    if hudPanel == nil {
+      let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 64),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+      panel.isOpaque = false
+      panel.alphaValue = 240.0 / 255.0
+      panel.backgroundColor = .clear
+      panel.hasShadow = true
+      panel.level = .floating
+      panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+      panel.ignoresMouseEvents = true
+      panel.hidesOnDeactivate = false
+      let view = HudView(frame: panel.contentRect(forFrameRect: panel.frame))
+      panel.contentView = view
+      hudPanel = panel
+      hudView = view
+    }
+    refreshHud()
+    if let panel = hudPanel, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
+      let frame = screen.visibleFrame
+      let font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+      let textWidth = (hudView?.text as NSString? ?? "").size(withAttributes: [.font: font]).width
+      let width = min(frame.width, min(560, max(340, textWidth + 71)))
+      panel.setContentSize(NSSize(width: width, height: 64))
+      panel.setFrameOrigin(NSPoint(x: frame.midX - width / 2, y: frame.minY + 32))
+      panel.orderFrontRegardless()
+      updateHudAnimation()
+    }
+  }
+
+  private func updateHudAnimation() {
+    let animate = hudPanel?.isVisible == true && (hudState == "preparing" || hudState == "writing")
+    if animate && hudTimer == nil {
+      hudTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        self?.hudView?.animationAngle = Date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.96) * 375
+      }
+    } else if !animate {
+      hudTimer?.invalidate()
+      hudTimer = nil
+    }
+  }
+
+  private func refreshHud() {
+    let fallback: String
+    switch hudState {
+    case "preparing": fallback = "Please wait before speaking…"
+    case "listening": fallback = "Speak now"
+    case "writing": fallback = "Turning speech into text…"
+    case "success": fallback = "Done"
+    default: fallback = "Error occurred"
+    }
+    let fallbackText = hudState == "listening"
+      ? String(format: "Speak now  %d:%02d", hudSeconds / 60, hudSeconds % 60) : fallback
+    hudView?.state = hudState
+    hudView?.text = hudMessage.isEmpty ? fallbackText : hudMessage
+    hudView?.level = hudLevel
+    updateHudAnimation()
   }
 
   private func focusedFieldStatus() -> String {

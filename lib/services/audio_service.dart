@@ -5,12 +5,26 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
     show debugPrint, kDebugMode, visibleForTesting;
+import 'package:flutter/services.dart' show PlatformException;
+
+import 'diagnostic_log.dart';
 
 import '../guardrails.dart';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+
+@visibleForTesting
+Future<File> createRecordingFile(Directory directory) async {
+  await directory.create(recursive: true);
+  return File(
+    p.join(
+      directory.path,
+      'dictation_${DateTime.now().microsecondsSinceEpoch}.wav',
+    ),
+  );
+}
 
 @visibleForTesting
 Future<File> preserveDebugRecording(
@@ -235,6 +249,7 @@ class AudioService {
   String? _path;
   bool _starting = false;
   int _pcmBytes = 0;
+  bool _batchPcm = false;
   Future<RecordedAudioResult?>? _stopOperation;
   IOSink? _pcmSink;
   StreamSubscription<Uint8List>? _pcmSubscription;
@@ -285,16 +300,11 @@ class AudioService {
         throw Exception('The selected microphone is unavailable.');
       }
     }
-    final dir = await getTemporaryDirectory();
-    final file = File(
-      p.join(
-        dir.path,
-        'dictation_${DateTime.now().microsecondsSinceEpoch}.wav',
-      ),
-    );
+    final file = await createRecordingFile(await getTemporaryDirectory());
     _path = file.path;
+    _batchPcm = onAudio == null && Platform.isMacOS;
     try {
-      if (onAudio == null) {
+      if (onAudio == null && !Platform.isMacOS) {
         await _awaitRecorder(
           recorder,
           recorder.start(
@@ -311,6 +321,7 @@ class AudioService {
       } else {
         _pcmSink = file.openWrite();
         _pcmSink!.add(Uint8List(44));
+        await _pcmSink!.flush();
         _pcmBytes = 0;
         final streamDone = Completer<void>();
         _streamDone = streamDone;
@@ -331,7 +342,7 @@ class AudioService {
           (bytes) {
             _pcmSink?.add(bytes);
             _pcmBytes += bytes.length;
-            onAudio(bytes);
+            onAudio?.call(bytes);
           },
           onError: (Object error) {
             _streamError = error;
@@ -344,7 +355,21 @@ class AudioService {
       _clock
         ..reset()
         ..start();
-    } catch (_) {
+    } catch (error, stackTrace) {
+      if (error is PlatformException) {
+        final code = error.code.replaceAll(RegExp(r'[^a-zA-Z0-9_.-]'), '_');
+        final message = (error.message ?? 'no message')
+            .replaceAll(RegExp(r'[/\\][^\s:]+'), '[path]')
+            .replaceAll(RegExp(r'[\r\n]'), ' ');
+        final safeMessage = message.length > 300
+            ? message.substring(0, 300)
+            : message;
+        final diagnostic =
+            'Recorder start failed: mode=${onAudio == null ? 'batch' : 'live'} '
+            'code=$code message=$safeMessage';
+        writeDiagnosticLog(diagnostic, error: error, stack: stackTrace);
+        debugPrint(diagnostic);
+      }
       try {
         await _closePcm();
       } finally {
@@ -416,7 +441,25 @@ class AudioService {
         if (_streamError != null) throw StateError('Microphone stream failed.');
         final file = File(originalPath);
         await finalizePcmWav(file, _pcmBytes);
+        if (_batchPcm &&
+            kDebugMode &&
+            const bool.fromEnvironment('SAVE_DEBUG_AUDIO')) {
+          try {
+            await preserveDebugRecording(file, await getTemporaryDirectory());
+          } catch (error) {
+            debugPrint('Could not save debug audio: ${error.runtimeType}');
+          }
+        }
         DictationGuardrails.validateAudio(file, duration);
+        if (_batchPcm) {
+          final metrics = await normalizeRecordedWav(file);
+          return RecordedAudioResult(
+            file: file,
+            durationMs: duration,
+            capturedAudio: metrics.captured,
+            submittedAudio: metrics.submitted,
+          );
+        }
         return RecordedAudioResult(
           file: file,
           durationMs: duration,

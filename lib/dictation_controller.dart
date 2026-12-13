@@ -195,6 +195,7 @@ class DictationController extends VeloraController {
         message.value = '';
         hud.value = HudState.preparing;
         final liveEnabled = settings.streamPreview();
+        writeDiagnosticLog('Dictation start: live_enabled=$liveEnabled');
         dictation.onLivePreview = liveEnabled
             ? (text) {
                 if (_cancelRequested) return;
