@@ -273,7 +273,7 @@ class DictationService {
                 throw StateError('Target window changed.');
               }
               live.deliveryAttempted = true;
-              stage = 'Windows input dispatch';
+              stage = 'native input dispatch';
               liveAudit('typing #$sequence started words=$words');
               await desktop.typeText(
                 delta,

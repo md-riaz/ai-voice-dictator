@@ -69,6 +69,12 @@ void main() {
       },
     );
   });
+  test('accepts native bool and details map permission results', () {
+    expect(microphonePermissionDenied(false), isTrue);
+    expect(microphonePermissionDenied({'allowed': false}), isTrue);
+    expect(microphonePermissionDenied({'allowed': true}), isFalse);
+    expect(microphonePermissionDenied(true), isFalse);
+  });
   test('overlay updates, shows and hides through the native channel', () async {
     const channel = MethodChannel('ai_voice_dictator/keys');
     final calls = <MethodCall>[];

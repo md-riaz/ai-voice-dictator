@@ -56,6 +56,10 @@ Map<String, Object?> microphonePermissionDiagnostics(Object? value) {
   };
 }
 
+@visibleForTesting
+bool microphonePermissionDenied(Object? value) =>
+    value == false || (value is Map && value['allowed'] != true);
+
 class _TrayPort implements VeloraDesktopTrayPort {
   _TrayPort(this.owner);
   final DesktopService owner;
@@ -450,7 +454,7 @@ class DesktopService {
       final result = await _keyChannel.invokeMethod<Object?>(
         'requestMicrophonePermission',
       );
-      if (result is Map && result['allowed'] != true) {
+      if (microphonePermissionDenied(result)) {
         reportOperationalIssue(
           'microphone_permission_not_allowed',
           details: microphonePermissionDiagnostics(result),
