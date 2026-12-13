@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:record/record.dart';
 import 'package:velora/velora.dart';
 
@@ -264,8 +265,8 @@ class SettingsController extends VeloraController {
   }
 
   Future<void> saveKey() async {
+    final savedKey = key.text.trim();
     try {
-      final savedKey = key.text.trim();
       await store.saveApiKey(savedKey);
       if (_keyChecks[store]?.key != savedKey) _keyChecks[store] = null;
       if (!_closed && key.text.trim() == savedKey) {
@@ -280,7 +281,15 @@ class SettingsController extends VeloraController {
           await _testKey(useCached: true);
         }
       }
-    } catch (_) {
+    } catch (error) {
+      final operation = savedKey.isEmpty ? 'delete' : 'write';
+      final status = error is PlatformException && error.details is int
+          ? ' status=${error.details}'
+          : '';
+      debugPrint(
+        'API key secure storage $operation failed: '
+        'type=${error.runtimeType}$status',
+      );
       if (!_closed) {
         _updateState(() => pageError = 'Could not save the API key securely.');
       }

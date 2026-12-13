@@ -6,6 +6,7 @@ import 'package:velora/velora.dart';
 
 import 'guardrails.dart';
 import 'services/desktop_service.dart';
+import 'services/diagnostic_log.dart';
 import 'services/dictation_service.dart';
 import 'services/gemini_service.dart';
 import 'services/live_transcribe_service.dart';
@@ -54,6 +55,7 @@ class DictationController extends VeloraController {
       settingsVisible.value && desktop.isAppForeground() && !playgroundFocused;
 
   void dispatchShortcut(String event) {
+    writeDiagnosticLog('Shortcut event: $event');
     if (event == 'cancel' && processing) {
       unawaited(handleShortcut(event).catchError((Object error) {}));
     } else if (!processing) {
@@ -193,6 +195,7 @@ class DictationController extends VeloraController {
         message.value = '';
         hud.value = HudState.preparing;
         final liveEnabled = settings.streamPreview();
+        writeDiagnosticLog('Dictation start: live_enabled=$liveEnabled');
         dictation.onLivePreview = liveEnabled
             ? (text) {
                 if (_cancelRequested) return;
@@ -334,7 +337,12 @@ class DictationController extends VeloraController {
           },
         );
       }
-      debugPrint('Dictation failed: $issueCode');
+      writeDiagnosticLog(
+        'Dictation failed: $issueCode',
+        error: e,
+        stack: stackTrace,
+      );
+      debugPrint('Dictation failed: $issueCode (${e.runtimeType})');
       _mode = null;
       recording.value = false;
       _timer?.cancel();

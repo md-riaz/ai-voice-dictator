@@ -23,6 +23,18 @@ void main() {
     expect(safeApplicationName('/Applications/WhatsApp.app'), 'WhatsApp.app');
   });
 
+  test('close-to-tray is enabled only when a tray is configured', () {
+    for (final platform in [
+      const WindowsDesktopPlatform(),
+      const MacOsDesktopPlatform(),
+      const UnsupportedDesktopPlatform(),
+    ]) {
+      final config = desktopConfigForPlatform(platform, const []);
+      expect(config.closeToTray, platform.supportsWindowsInput);
+      expect(config.tray != null, config.closeToTray);
+    }
+  });
+
   test('macOS boundary keeps shared runtime away from Win32', () {
     final service = _service(const MacOsDesktopPlatform());
 
