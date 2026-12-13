@@ -1,6 +1,8 @@
 part of 'settings_view.dart';
 
 extension _HomePage on _SettingsViewState {
+  String _shortcutLabel(String shortcut) => shortcut.replaceAll('Win', 'Win/Cmd');
+
   List<Widget> _buildHomePage(
     BuildContext context,
     ThemeData theme,
@@ -62,7 +64,7 @@ extension _HomePage on _SettingsViewState {
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Text(
-                      key,
+                      _shortcutLabel(key),
                       style: theme.textTheme.labelLarge?.copyWith(
                         fontWeight: FontWeight.w800,
                       ),
@@ -138,7 +140,7 @@ extension _HomePage on _SettingsViewState {
                 for (final base in SettingsStore.shortcutBases)
                   DropdownMenuItem(
                     value: base,
-                    child: Text(base.replaceAll('+', ' + ')),
+                    child: Text(_shortcutLabel(base).replaceAll('+', ' + ')),
                   ),
               ],
               onChanged: (base) {
@@ -166,7 +168,10 @@ extension _HomePage on _SettingsViewState {
                 for (final modifier in SettingsStore.shortcutModifiers.where(
                   (m) => !controller.shortcut.split('+').contains(m),
                 ))
-                  DropdownMenuItem(value: modifier, child: Text(modifier)),
+                  DropdownMenuItem(
+                    value: modifier,
+                    child: Text(_shortcutLabel(modifier)),
+                  ),
               ],
               onChanged: (modifier) {
                 if (modifier != null) {
@@ -200,15 +205,15 @@ extension _HomePage on _SettingsViewState {
             ),
             const SizedBox(height: 12),
             Text(
-              '${controller.shortcut.replaceAll('+', ' + ')}  ·  Hold to dictate; release to finish',
+              '${_shortcutLabel(controller.shortcut).replaceAll('+', ' + ')}  ·  Hold to dictate; release to finish',
             ),
             const SizedBox(height: 8),
             Text(
-              '${controller.translationShortcut.replaceAll('+', ' + ')}  ·  Hold to translate; release to finish',
+              '${_shortcutLabel(controller.translationShortcut).replaceAll('+', ' + ')}  ·  Hold to translate; release to finish',
             ),
             const SizedBox(height: 8),
             Text(
-              '${controller.shortcut.replaceAll('+', ' + ')} + ${controller.handsFreeKey}  ·  Press to start or finish hands-free',
+              '${_shortcutLabel(controller.shortcut).replaceAll('+', ' + ')} + ${controller.handsFreeKey}  ·  Press to start or finish hands-free',
             ),
             const SizedBox(height: 8),
             const Text('Esc  ·  Cancel dictation'),
