@@ -281,6 +281,8 @@ class DictationController extends VeloraController {
         recording.value = false;
         processing = true;
         hud.value = HudState.writing;
+        // Capture is over: Escape belongs to the other applications again.
+        await desktop.setRecording(false);
         message.value = dictation.onLivePreview != null
             ? 'Finishing transcription…'
             : '';
@@ -297,7 +299,6 @@ class DictationController extends VeloraController {
             );
           },
         );
-        await desktop.setRecording(false);
         if (_cancelRequested) return;
         if (dictation.historySaveFailed) {
           hud.value = HudState.error;
