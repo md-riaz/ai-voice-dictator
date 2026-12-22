@@ -1,6 +1,9 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <atomic>
+#include <future>
+#include <thread>
 #include <cstring>
 #include <cmath>
 #include <cassert>
@@ -10,6 +13,7 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 #include <appmodel.h>
+#include <wtsapi32.h>
 #include <shobjidl_core.h>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -17,6 +21,7 @@
 #include <winrt/Windows.Services.Store.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "shortcut_state.h"
 
 namespace {
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> keys;
@@ -167,7 +172,6 @@ winrt::fire_and_forget RequestMicrophonePermission(
   }
 }
 
-HHOOK hook = nullptr;
 HWND key_window = nullptr;
 HWND hud_window = nullptr;
 std::wstring hud_text = L"Please wait before speaking...";
@@ -179,75 +183,97 @@ bool hud_listening = false;
 double hud_level = 0;
 bool hud_timer_running = false;
 ULONG_PTR gdiplus_token = 0;
-constexpr unsigned kCtrl = 1, kWin = 2, kAlt = 4, kShift = 8, kSpace = 16;
-unsigned hold_chord = kCtrl | kWin;
-unsigned translation_chord = kCtrl | kWin | kAlt;
-unsigned hands_free_chord = kCtrl | kWin | kSpace;
+using shortcut::kAlt;
+using shortcut::kCtrl;
+using shortcut::kShift;
+using shortcut::kSpace;
+using shortcut::kWin;
+
+// Posted by the keyboard thread to the main window; WPARAM is a shortcut::Signal.
+constexpr UINT kShortcutMessage = WM_APP + 0x2D1;
+// Posted to the keyboard thread. kConfigureMessage packs hold, translation and
+// the hands-free virtual key into WPARAM. kResyncMessage reports lost events.
+constexpr UINT kConfigureMessage = WM_APP + 0x2D2;
+constexpr UINT kResyncMessage = WM_APP + 0x2D3;
+// Unassigned virtual key that keeps a released Win or Alt from opening a menu.
+constexpr WORD kMenuMaskKey = 0xE8;
+
+// Shared between the UI and keyboard threads.
+std::atomic<bool> recording{false};
+std::atomic<bool> hud_capturing{false};  // The visible HUD shows "preparing".
+std::atomic<bool> hook_installed{false};
+std::atomic<bool> keys_consumed{false};
+
+// Owned by the keyboard thread once it runs.
+shortcut::State key_state;
 unsigned hands_free_key = VK_SPACE;
-unsigned previous_keys = 0;
-unsigned consumed_chord = 0;
-bool physical_keys[256]{};
-bool hold_started = false, translating = false, chord_used = false, recording = false;
-bool swallowed_key = false;
-constexpr UINT_PTR kHoldTimer = 102;
+UINT_PTR activation_timer = 0;
+
+std::thread* keyboard_thread = nullptr;  // A pointer, so process exit cannot abort.
+DWORD keyboard_thread_id = 0;
 constexpr UINT_PTR kHudTimer = 103;
 std::wstring previous_clipboard_text;
 DWORD paste_clipboard_sequence = 0;
 bool clipboard_was_empty = false;
 
-constexpr bool MatchesChord(unsigned pressed, unsigned chord) { return pressed == chord; }
-constexpr bool ConsumesKey(unsigned chord, unsigned key) { return (chord & key) != 0; }
-static_assert(MatchesChord(kCtrl | kWin, kCtrl | kWin));
-static_assert(!MatchesChord(kCtrl, kCtrl | kWin));
-static_assert(!MatchesChord(kSpace, kCtrl | kWin | kSpace));
-static_assert(!MatchesChord(kCtrl | kWin | kAlt, kCtrl | kWin));
-static_assert(ConsumesKey(kCtrl | kWin, kCtrl));
-static_assert(!ConsumesKey(kCtrl | kWin, kAlt));
-
-unsigned PhysicalKeys() {
-  unsigned pressed = 0;
-  if (physical_keys[VK_CONTROL] || physical_keys[VK_LCONTROL] || physical_keys[VK_RCONTROL]) pressed |= kCtrl;
-  if (physical_keys[VK_LWIN] || physical_keys[VK_RWIN]) pressed |= kWin;
-  if (physical_keys[VK_MENU] || physical_keys[VK_LMENU] || physical_keys[VK_RMENU]) pressed |= kAlt;
-  if (physical_keys[VK_SHIFT] || physical_keys[VK_LSHIFT] || physical_keys[VK_RSHIFT]) pressed |= kShift;
-  if (physical_keys[hands_free_key]) pressed |= kSpace;
-  return pressed;
+// Physical modifier keys as Windows currently sees them, as a side mask.
+unsigned ReadModifiers() {
+  // Ordered like the modifier values of shortcut::Key.
+  constexpr int keys_by_side[] = {VK_LCONTROL, VK_RCONTROL, VK_LWIN,   VK_RWIN,
+                                  VK_LMENU,    VK_RMENU,    VK_LSHIFT, VK_RSHIFT};
+  unsigned sides = 0;
+  for (unsigned i = 0; i < 8; ++i) {
+    if (GetAsyncKeyState(keys_by_side[i]) & 0x8000) sides |= 1u << i;
+  }
+  return sides;
 }
 
-void SyncPhysicalKeys() {
-  for (unsigned key = 0; key < 256; key++) {
-    physical_keys[key] = (GetAsyncKeyState(key) & 0x8000) != 0;
+shortcut::Key KeyFor(DWORD key) {
+  switch (key) {
+    case VK_CONTROL:
+    case VK_LCONTROL: return shortcut::Key::kLCtrl;
+    case VK_RCONTROL: return shortcut::Key::kRCtrl;
+    case VK_LWIN: return shortcut::Key::kLWin;
+    case VK_RWIN: return shortcut::Key::kRWin;
+    case VK_MENU:
+    case VK_LMENU: return shortcut::Key::kLAlt;
+    case VK_RMENU: return shortcut::Key::kRAlt;
+    case VK_SHIFT:
+    case VK_LSHIFT: return shortcut::Key::kLShift;
+    case VK_RSHIFT: return shortcut::Key::kRShift;
+    case VK_ESCAPE: return shortcut::Key::kEscape;
+    default:
+      return key == hands_free_key ? shortcut::Key::kHandsFree
+                                   : shortcut::Key::kOther;
   }
 }
 
-unsigned ModifierForKey(DWORD key) {
-  if (key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL) return kCtrl;
-  if (key == VK_LWIN || key == VK_RWIN) return kWin;
-  if (key == VK_MENU || key == VK_LMENU || key == VK_RMENU) return kAlt;
-  if (key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT) return kShift;
-  if (key == hands_free_key) return kSpace;
-  return 0;
-}
-
-void ReleaseChordForTarget(unsigned chord) {
-  INPUT inputs[8]{};
+void ReleaseChordForTarget(unsigned chord, bool mask) {
+  INPUT inputs[10]{};
   UINT count = 0;
+  auto add = [&](WORD key, DWORD flags) {
+    inputs[count].type = INPUT_KEYBOARD;
+    inputs[count].ki.wVk = key;
+    inputs[count].ki.dwFlags = flags;
+    count++;
+  };
+  if (mask) {
+    // Must precede the releases, while Win or Alt is still down.
+    add(kMenuMaskKey, 0);
+    add(kMenuMaskKey, KEYEVENTF_KEYUP);
+  }
+  const UINT mask_count = count;
   auto release = [&](unsigned bit, int left, int right) {
     if (!(chord & bit)) return;
     for (const auto key : {left, right}) {
-      if (GetAsyncKeyState(key) & 0x8000) {
-        inputs[count].type = INPUT_KEYBOARD;
-        inputs[count].ki.wVk = static_cast<WORD>(key);
-        inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
-        count++;
-      }
+      if (GetAsyncKeyState(key) & 0x8000) add(static_cast<WORD>(key), KEYEVENTF_KEYUP);
     }
   };
   release(kCtrl, VK_LCONTROL, VK_RCONTROL);
   release(kWin, VK_LWIN, VK_RWIN);
   release(kAlt, VK_LMENU, VK_RMENU);
   release(kShift, VK_LSHIFT, VK_RSHIFT);
-  if (count) SendInput(count, inputs, sizeof(INPUT));
+  if (count > mask_count) SendInput(count, inputs, sizeof(INPUT));
 }
 
 bool ParseChord(const std::string& value, unsigned* result) {
@@ -542,77 +568,130 @@ void Emit(const char* event) {
   if (keys) keys->InvokeMethod(event, nullptr);
 }
 
+const char* SignalName(shortcut::Signal signal) {
+  switch (signal) {
+    case shortcut::Signal::kHoldStart: return "holdStart";
+    case shortcut::Signal::kTranslationStart: return "translationStart";
+    case shortcut::Signal::kSwitchTranslation: return "switchTranslation";
+    case shortcut::Signal::kHoldStop: return "holdStop";
+    case shortcut::Signal::kHandsFree: return "handsFree";
+    case shortcut::Signal::kCancel: return "cancel";
+    case shortcut::Signal::kNone: break;
+  }
+  return nullptr;
+}
+
+// Everything from here to StartKeyboardThread runs on the keyboard thread, which
+// must not call Flutter APIs.
+void Execute(const shortcut::Result& result) {
+  keys_consumed = key_state.consumed_chord != 0 || key_state.swallowed_key;
+  if (result.timer != shortcut::Timer::kKeep && activation_timer) {
+    KillTimer(nullptr, activation_timer);
+    activation_timer = 0;
+  }
+  if (result.timer == shortcut::Timer::kStart) {
+    activation_timer = SetTimer(nullptr, 0, shortcut::kActivationDelayMs, nullptr);
+  }
+  if (result.release_chord) {
+    ReleaseChordForTarget(result.release_chord, result.mask_release);
+  }
+  if (result.signal != shortcut::Signal::kNone) {
+    PostMessageW(key_window, kShortcutMessage,
+                 static_cast<WPARAM>(result.signal), 0);
+  }
+}
+
+shortcut::Context KeyContext() {
+  return {recording || hud_capturing, ReadModifiers()};
+}
+
 LRESULT CALLBACK KeyboardHook(int code, WPARAM message, LPARAM data) {
-  if (code < 0) return CallNextHookEx(hook, code, message, data);
+  if (code < 0) return CallNextHookEx(nullptr, code, message, data);
   auto* event = reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
-  if (event->flags & LLKHF_INJECTED) return CallNextHookEx(hook, code, message, data);
+  if (event->flags & LLKHF_INJECTED) return CallNextHookEx(nullptr, code, message, data);
   const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
   const bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
-  if (!down && !up) return CallNextHookEx(hook, code, message, data);
-  const auto key = event->vkCode;
-  if (key < 256) physical_keys[key] = down;
-  if (key == VK_ESCAPE && down &&
-      (recording || (hud_preparing && hud_window && IsWindowVisible(hud_window)))) {
-    KillTimer(key_window, kHoldTimer);
-    hold_started = false;
-    chord_used = true;
-    Emit("cancel");
-    return 1;
-  }
-  const unsigned bit = ModifierForKey(key);
-  if (!bit) {
-    if (down && !hold_started && (PhysicalKeys() & hold_chord) == hold_chord) {
-      KillTimer(key_window, kHoldTimer);
-      chord_used = true;
-    }
-    return CallNextHookEx(hook, code, message, data);
-  }
-  unsigned current = PhysicalKeys();
-  const bool changed = current != previous_keys;
-  previous_keys = current;
-  const bool consume_event = ConsumesKey(consumed_chord, bit);
+  if (!down && !up) return CallNextHookEx(nullptr, code, message, data);
+  const auto result = shortcut::Step(
+      key_state, {KeyFor(event->vkCode), down}, KeyContext());
+  Execute(result);
+  return result.swallow ? 1 : CallNextHookEx(nullptr, code, message, data);
+}
 
-  if (up && key == hands_free_key && swallowed_key) {
-    swallowed_key = false;
-    return 1;
+// Focus and desktop changes are when key releases tend to go missing.
+void CALLBACK ResyncOnWinEvent(HWINEVENTHOOK, DWORD event, HWND, LONG, LONG,
+                               DWORD, DWORD) {
+  Execute(shortcut::Resync(key_state, ReadModifiers(),
+                           event == EVENT_SYSTEM_DESKTOPSWITCH));
+}
+
+// Low-level hooks are called through the installing thread's message loop, so a
+// dedicated thread keeps typing responsive while the UI thread is busy.
+void RunKeyboardThread(std::promise<DWORD> ready) {
+  MSG message;
+  // Create the message queue before anyone posts to it.
+  PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+  Execute(shortcut::Resync(key_state, ReadModifiers(), true));
+  HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook,
+                                 GetModuleHandleW(nullptr), 0);
+  HWINEVENTHOOK foreground_hook = SetWinEventHook(
+      EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+      ResyncOnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
+  // Covers UAC prompts and the other secure desktop screens.
+  HWINEVENTHOOK desktop_hook = SetWinEventHook(
+      EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, nullptr,
+      ResyncOnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
+  hook_installed = hook != nullptr;
+  ready.set_value(GetCurrentThreadId());
+
+  while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+    if (message.message == WM_TIMER && activation_timer &&
+        message.wParam == activation_timer) {
+      Execute(shortcut::OnTimer(key_state, KeyContext()));
+    } else if (message.message == kResyncMessage) {
+      Execute(shortcut::Resync(key_state, ReadModifiers(), true));
+    } else if (message.message == kConfigureMessage) {
+      hands_free_key = static_cast<unsigned>((message.wParam >> 16) & 0xFF);
+      Execute(shortcut::Configure(
+          key_state, static_cast<unsigned>(message.wParam & 0xFF),
+          static_cast<unsigned>((message.wParam >> 8) & 0xFF), ReadModifiers()));
+    } else {
+      DispatchMessageW(&message);
+    }
   }
-  if (down && key == hands_free_key && swallowed_key) return 1;
-  if (hold_started && ((current & (translating ? translation_chord : hold_chord)) !=
-                       (translating ? translation_chord : hold_chord))) {
-    hold_started = false;
-    translating = false;
-    chord_used = true;
-    Emit("holdStop");
-  }
-  if (!MatchesChord(current, hold_chord)) KillTimer(key_window, kHoldTimer);
-  if (down && changed && !chord_used && MatchesChord(current, hands_free_chord)) {
-    KillTimer(key_window, kHoldTimer);
-    consumed_chord = hold_chord;
-    ReleaseChordForTarget(consumed_chord);
-    Emit("handsFree");
-    hold_started = false;
-    translating = false;
-    chord_used = true;
-    if (key == hands_free_key) { swallowed_key = true; return 1; }
-  } else if (down && changed && !chord_used && MatchesChord(current, translation_chord)) {
-    KillTimer(key_window, kHoldTimer);
-    consumed_chord = translation_chord;
-    ReleaseChordForTarget(consumed_chord);
-    Emit(hold_started ? "switchTranslation" : "translationStart");
-    hold_started = true;
-    translating = true;
-  } else if (down && changed && !hold_started && !chord_used && MatchesChord(current, hold_chord)) {
-    consumed_chord = hold_chord;
-    ReleaseChordForTarget(consumed_chord);
-    hold_started = true;
-    translating = false;
-    Emit("holdStart");
-  }
-  if ((current & hold_chord) == 0) chord_used = false;
-  const bool chord_released = consumed_chord && (current & consumed_chord) == 0;
-  const bool should_consume = consume_event || ConsumesKey(consumed_chord, bit);
-  if (chord_released) consumed_chord = 0;
-  return should_consume ? 1 : CallNextHookEx(hook, code, message, data);
+
+  hook_installed = false;
+  if (activation_timer) KillTimer(nullptr, activation_timer);
+  activation_timer = 0;
+  if (desktop_hook) UnhookWinEvent(desktop_hook);
+  if (foreground_hook) UnhookWinEvent(foreground_hook);
+  if (hook) UnhookWindowsHookEx(hook);
+}
+
+// Returns once the hook is installed (or has failed to install).
+void StartKeyboardThread() {
+  if (keyboard_thread) return;
+  std::promise<DWORD> ready;
+  auto thread_id = ready.get_future();
+  keyboard_thread = new std::thread(RunKeyboardThread, std::move(ready));
+  keyboard_thread_id = thread_id.get();
+}
+
+void StopKeyboardThread() {
+  if (!keyboard_thread) return;
+  PostThreadMessageW(keyboard_thread_id, WM_QUIT, 0, 0);
+  keyboard_thread->join();
+  delete keyboard_thread;
+  keyboard_thread = nullptr;
+  keyboard_thread_id = 0;
+}
+
+void ResyncKeyboard() {
+  if (keyboard_thread) PostThreadMessageW(keyboard_thread_id, kResyncMessage, 0, 0);
+}
+
+void UpdateHudCapturing() {
+  hud_capturing = hud_preparing && hud_window && IsWindowVisible(hud_window);
 }
 }
 
@@ -625,7 +704,7 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
   assert(ParseHandsFreeKey("F01") == 0);
 }
 
-FlutterWindow::~FlutterWindow() {}
+FlutterWindow::~FlutterWindow() { StopKeyboardThread(); }
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -664,7 +743,7 @@ bool FlutterWindow::OnCreate() {
     } else if (call.method_name() == "restorePasteClipboard") {
       result->Success(flutter::EncodableValue(RestorePasteClipboard()));
     } else if (call.method_name() == "available") {
-      result->Success(flutter::EncodableValue(hook != nullptr));
+      result->Success(flutter::EncodableValue(hook_installed.load()));
     } else if (call.method_name() == "configureShortcuts") {
       const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
       auto read = [args](const char* name, unsigned* chord) {
@@ -686,26 +765,25 @@ bool FlutterWindow::OnCreate() {
           }
         }
       }
-      if (recording || swallowed_key || consumed_chord || !read("hold", &hold) || !read("translation", &translation) ||
+      if (recording || keys_consumed || !read("hold", &hold) || !read("translation", &translation) ||
           !new_key || (hold & kSpace) ||
           (hold & (hold - 1)) == 0 || translation == hold ||
           (translation & hold) != hold || (translation & kSpace) ||
           hands_free != hold) {
         result->Error("invalid_shortcut", "Shortcuts must use distinct supported combinations.");
       } else {
-        KillTimer(key_window, kHoldTimer);
-        hold_chord = hold; translation_chord = translation; hands_free_chord = hands_free | kSpace;
-        hands_free_key = new_key;
-        previous_keys = PhysicalKeys();
-        hold_started = false; translating = false; chord_used = previous_keys != 0;
+        PostThreadMessageW(keyboard_thread_id, kConfigureMessage,
+                           static_cast<WPARAM>(hold | (translation << 8) | (new_key << 16)), 0);
         result->Success(flutter::EncodableValue(true));
       }
     } else if (call.method_name() == "ensureWindowVisible") {
       EnsureWindowVisible(); result->Success();
     } else if (call.method_name() == "showHud") {
-      ShowHud(); UpdateHudAnimation(); result->Success();
+      ShowHud(); UpdateHudAnimation(); UpdateHudCapturing(); result->Success();
     } else if (call.method_name() == "hideHud") {
       if (hud_window) { KillTimer(hud_window, kHudTimer); hud_timer_running = false; ShowWindow(hud_window, SW_HIDE); }
+      recording = false;  // Never keep capturing Escape without a HUD.
+      UpdateHudCapturing();
       result->Success();
     } else if (call.method_name() == "updateHudLevel") {
       const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
@@ -742,14 +820,15 @@ bool FlutterWindow::OnCreate() {
         else if (s && *s == "error") { hud_text = m && !m->empty() ? Wide(*m) : L"Error occurred"; hud_color = RGB(245, 158, 11); }
         UpdateHudAnimation();
         if (hud_window && IsWindowVisible(hud_window)) ShowHud();
+        UpdateHudCapturing();
       }
       result->Success();
     } else {
       result->NotImplemented();
     }
   });
-  SyncPhysicalKeys();
-  hook = SetWindowsHookEx(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandle(nullptr), 0);
+  StartKeyboardThread();
+  WTSRegisterSessionNotification(key_window, NOTIFY_FOR_THIS_SESSION);
 
   // The Dart side shows the window only for settings or the inactive HUD.
   flutter_controller_->ForceRedraw();
@@ -759,9 +838,8 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   RestorePasteClipboard();
-  KillTimer(key_window, kHoldTimer);
-  if (hook) UnhookWindowsHookEx(hook);
-  hook = nullptr;
+  WTSUnRegisterSessionNotification(key_window);
+  StopKeyboardThread();
   if (hud_window) { KillTimer(hud_window, kHudTimer); DestroyWindow(hud_window); }
   hud_window = nullptr;
   if (gdiplus_token) Gdiplus::GdiplusShutdown(gdiplus_token);
@@ -778,6 +856,18 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == kShortcutMessage) {
+    if (const char* name = SignalName(static_cast<shortcut::Signal>(wparam))) {
+      Emit(name);
+    }
+    return 0;
+  }
+  // Observed before plugins, which may consume these messages.
+  if (message == WM_WTSSESSION_CHANGE ||
+      (message == WM_POWERBROADCAST && wparam == PBT_APMRESUMEAUTOMATIC)) {
+    ResyncKeyboard();
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -789,17 +879,6 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
-    case WM_TIMER:
-      if (wparam == kHoldTimer) {
-        KillTimer(hwnd, kHoldTimer);
-        if (MatchesChord(PhysicalKeys(), hold_chord) && !chord_used && !hold_started) {
-          hold_started = true;
-          translating = false;
-          Emit("holdStart");
-        }
-        return 0;
-      }
-      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

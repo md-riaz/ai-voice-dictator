@@ -67,6 +67,7 @@ class _TrayPort implements VeloraDesktopTrayPort {
   nativeapi.Menu? _menu;
   nativeapi.ListenerId? _listener;
   final _items = <nativeapi.MenuItem>[];
+  nativeapi.MenuItem? _cancelItem;
   final _itemListeners = <nativeapi.ListenerId?>[];
 
   @override
@@ -97,6 +98,8 @@ class _TrayPort implements VeloraDesktopTrayPort {
     }
   }
 
+  bool _cancelEnabled = false;
+
   Future<void> updatePaused(bool paused) => setMenuItems(
     showLabel: 'Settings',
     quitLabel: 'Exit',
@@ -113,10 +116,24 @@ class _TrayPort implements VeloraDesktopTrayPort {
           );
         },
       ),
+      VeloraTrayMenuItem(
+        id: cancelItemId,
+        label: 'Cancel dictation',
+        enabled: _cancelEnabled,
+        onTap: () => owner.onCancel?.call(),
+      ),
     ],
     onShow: owner.onSettings,
     onQuit: owner.onExit,
   );
+
+  static const cancelItemId = 'cancel';
+
+  /// Updates the existing item in place, so a menu that is open stays valid.
+  void setCancelEnabled(bool enabled) {
+    _cancelEnabled = enabled;
+    _cancelItem?.isEnabled = enabled;
+  }
 
   @override
   Future<void> dispose() async {
@@ -185,6 +202,7 @@ class _TrayPort implements VeloraDesktopTrayPort {
       }
 
       add(showLabel, owner.onSettings);
+      nativeapi.MenuItem? cancelItem;
       for (final item in items) {
         add(
           item.label,
@@ -192,11 +210,13 @@ class _TrayPort implements VeloraDesktopTrayPort {
           enabled: item.enabled,
           checked: item.checked,
         );
+        if (item.id == cancelItemId) cancelItem = newItems.last;
       }
       add(quitLabel, owner.onExit);
       icon.setContextMenu(menu);
       _disposeMenu();
       _menu = menu;
+      _cancelItem = cancelItem;
       _items.addAll(newItems);
       _itemListeners.addAll(listeners);
     } catch (_) {
@@ -222,6 +242,7 @@ class _TrayPort implements VeloraDesktopTrayPort {
       item.dispose();
     }
     _menu = null;
+    _cancelItem = null;
     _items.clear();
     _itemListeners.clear();
   }
@@ -337,6 +358,7 @@ class DesktopService {
     required this.onResume,
     required this.onExit,
     this.onKeyEvent,
+    this.onCancel,
     DesktopPlatformBoundary? platform,
   }) : _platform = platform ?? currentDesktopPlatform();
   final VoidCallback onHotkey;
@@ -348,6 +370,9 @@ class DesktopService {
   final VoidCallback onResume;
   final VoidCallback onExit;
   final void Function(String)? onKeyEvent;
+
+  /// Cancels the current dictation, including one that is being transcribed.
+  final VoidCallback? onCancel;
   final DesktopPlatformBoundary _platform;
   static const _keyChannel = MethodChannel('ai_voice_dictator/keys');
   late final _user32 = DynamicLibrary.open('user32.dll');
@@ -357,6 +382,7 @@ class DesktopService {
   late final VeloraDesktopCoordinator _desktop;
   final _window = _WindowAdapter();
   late final SharedPreferencesStorageAdapter _storage;
+  _TrayPort? _tray;
   StreamSubscription<VeloraDesktopEvent>? _desktopEvents;
 
   Future<void> initialize({List<String> launchArguments = const []}) async {
@@ -380,7 +406,7 @@ class DesktopService {
     _desktop = VeloraDesktopCoordinator(
       config: desktopConfigForPlatform(_platform, launchArguments),
       window: _window,
-      tray: _platform.supportsWindowsInput ? _TrayPort(this) : null,
+      tray: _tray = _platform.supportsWindowsInput ? _TrayPort(this) : null,
       singleInstance: _platform.supportsSingleInstance
           ? WindowsSingleInstanceAdapter()
           : null,
@@ -423,6 +449,16 @@ class DesktopService {
   }
 
   bool get trayAvailable => _desktop.capabilities.tray;
+
+  /// Enables the tray's cancel item while a dictation can be cancelled.
+  void setCancelAvailable(bool available) {
+    try {
+      _tray?.setCancelEnabled(available);
+    } catch (error) {
+      debugPrint('Could not update the tray menu: $error');
+    }
+  }
+
   bool get singleInstanceAvailable => _desktop.capabilities.singleInstance;
   bool get singleInstanceExpected => _platform.supportsSingleInstance;
   bool get autoStartAvailable => _desktop.capabilities.autoStart;

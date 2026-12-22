@@ -50,8 +50,9 @@ class TestDesktop extends DesktopService {
   Future<void> showHud() async {}
   @override
   Future<void> hideHud() async {}
+  final recordingFlags = <bool>[];
   @override
-  Future<void> setRecording(bool active) async {}
+  Future<void> setRecording(bool active) async => recordingFlags.add(active);
   @override
   Future<void> updateHud(String state, String message, int seconds) async {}
   @override
@@ -121,6 +122,47 @@ void main() {
     expect(service.cancelled, isTrue);
     expect(controller.processing, isFalse);
     expect(controller.recording.value, isFalse);
+  });
+
+  test('stops capturing Escape before transcription finishes', () async {
+    final settings = TestSettings();
+    final desktop = TestDesktop();
+    final service = ProcessingDictation(settings, TestAudio(), desktop);
+    final controller = DictationController(service, settings, desktop);
+    await controller.toggle();
+    expect(desktop.recordingFlags, [true]);
+    final finishing = controller.toggle();
+    await service.started.future;
+    expect(controller.processing, isTrue);
+    expect(desktop.recordingFlags, [true, false]);
+    service.done.complete();
+    await finishing;
+    await controller.close();
+  });
+
+  test('tray cancel is available only while a dictation is active', () async {
+    final settings = TestSettings();
+    final desktop = TestDesktop();
+    final service = ProcessingDictation(settings, TestAudio(), desktop);
+    final controller = DictationController(service, settings, desktop);
+    final states = <bool>[];
+    controller.cancelAvailable.addListener(
+      () => states.add(controller.cancelAvailable.value),
+    );
+    expect(controller.cancelAvailable.value, isFalse);
+    await controller.toggle();
+    expect(controller.cancelAvailable.value, isTrue);
+    final finishing = controller.toggle();
+    await service.started.future;
+    expect(controller.cancelAvailable.value, isTrue);
+    // The tray item dispatches the same event as Escape.
+    controller.dispatchShortcut('cancel');
+    await finishing;
+    expect(service.cancelled, isTrue);
+    expect(controller.processing, isFalse);
+    expect(controller.cancelAvailable.value, isFalse);
+    expect(states.last, isFalse);
+    await controller.close();
   });
 
   test(
