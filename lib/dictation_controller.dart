@@ -27,14 +27,30 @@ class DictationController extends VeloraController {
   bool playgroundFocused = false;
   bool Function(String)? insertPlayground;
   bool paused = false;
-  bool _busy = false;
+
+  /// True while a dictation is preparing, recording or being transcribed.
+  final cancelAvailable = ValueNotifier<bool>(false);
+  bool _busyValue = false;
+  bool get _busy => _busyValue;
+  set _busy(bool value) {
+    _busyValue = value;
+    _syncCancelAvailable();
+  }
+
   bool _closing = false;
   bool _suspended = false;
   bool _resumePending = false;
   Future<void>? _suspendCleanup;
   Future<void> _keyEvents = Future.value();
   Completer<void>? _operationDone;
-  bool _listening = false;
+  bool _listeningValue = false;
+  bool get _listening => _listeningValue;
+  set _listening(bool value) {
+    _listeningValue = value;
+    _syncCancelAvailable();
+  }
+
+  void _syncCancelAvailable() => cancelAvailable.value = _busy || _listening;
   bool processing = false;
   bool _cancelRequested = false;
   String? _mode;

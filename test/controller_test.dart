@@ -140,6 +140,31 @@ void main() {
     await controller.close();
   });
 
+  test('tray cancel is available only while a dictation is active', () async {
+    final settings = TestSettings();
+    final desktop = TestDesktop();
+    final service = ProcessingDictation(settings, TestAudio(), desktop);
+    final controller = DictationController(service, settings, desktop);
+    final states = <bool>[];
+    controller.cancelAvailable.addListener(
+      () => states.add(controller.cancelAvailable.value),
+    );
+    expect(controller.cancelAvailable.value, isFalse);
+    await controller.toggle();
+    expect(controller.cancelAvailable.value, isTrue);
+    final finishing = controller.toggle();
+    await service.started.future;
+    expect(controller.cancelAvailable.value, isTrue);
+    // The tray item dispatches the same event as Escape.
+    controller.dispatchShortcut('cancel');
+    await finishing;
+    expect(service.cancelled, isTrue);
+    expect(controller.processing, isFalse);
+    expect(controller.cancelAvailable.value, isFalse);
+    expect(states.last, isFalse);
+    await controller.close();
+  });
+
   test(
     'exit waits for an active operation before disposing services',
     () async {

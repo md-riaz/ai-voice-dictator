@@ -37,6 +37,7 @@ class AppModule {
       onHotkey: () => unawaited(controller.toggle()),
       onTranslate: () => unawaited(controller.toggle(translate: true)),
       onKeyEvent: (event) => controller.dispatchShortcut(event),
+      onCancel: () => controller.dispatchShortcut('cancel'),
       onSettings: () => unawaited(controller.showSettings()),
       onSettingsClosed: () => unawaited(module.closeSettings()),
       onPause: () => controller.paused = !controller.paused,
@@ -74,6 +75,9 @@ class AppModule {
       ),
       settings,
       desktop,
+    );
+    controller.cancelAvailable.addListener(
+      () => desktop.setCancelAvailable(controller.cancelAvailable.value),
     );
     module = AppModule._(settings, desktop, controller);
     writeDiagnosticLog('Desktop initialization started');
